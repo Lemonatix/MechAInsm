@@ -1,10 +1,6 @@
 # DEPRECATED: This module is legacy GNN/RDKit rule-based code.
 # The active production path now runs RDKit-free via models/chem_ai.py and core/vector_renderer.py.
 
-import os
-import json
-import urllib.request
-import urllib.error
 import math
 from rdkit import Chem
 from rdkit.Chem import rdChemReactions, rdDepictor
@@ -12,7 +8,7 @@ from core.renderer import smiles_to_chemdraw_svg
 from core.rules import PATHWAYS, detect_pathway
 from core.arrows import extract_arrows
 
-# Lightweight custom .env reader to keep everything zero-dependency
+
 def load_env(env_path=".env"):
     """Loads environment variables from a .env file if it exists."""
     if os.path.exists(env_path):
@@ -27,7 +23,6 @@ def load_env(env_path=".env"):
         except Exception:
             pass
 
-load_env()
 
 def clean_mol_for_drawing(mol, active_indices=None):
     """
@@ -307,122 +302,21 @@ def run_rule_engine(pathway_name: str, edukt_smiles: str, reagenz_smiles: str, d
         }
     }
 
-def predict_mechanism(edukt_smiles: str, reagenz_smiles: str, api_key: str = None, force_llm: bool = False, dark_mode: bool = True) -> dict:
+def predict_mechanism(edukt_smiles: str, reagenz_smiles: str, dark_mode: bool = True) -> dict:
+    """Sagt einen Reaktionsmechanismus ueber die lokale Regel-Engine voraus.
+
+    Kein LLM-Fallback: Deckt keine Regel die Kombination ab, wird das gemeldet.
+    Eine geratene Vorhersage waere hier schlechter als keine.
     """
-    Predicts chemical reaction mechanism.
-    First checks if the local expert rule engine can solve the reaction (unless force_llm is True).
-    If not, falls back to the Gemini LLM.
-    """
-    edukt_smiles = edukt_smiles.strip()
-    reagenz_smiles = reagenz_smiles.strip()
-    
-    # 1. Try local rule engine
-    if not force_llm:
-        pathway = detect_pathway(edukt_smiles, reagenz_smiles)
-        if pathway:
-            return run_rule_engine(pathway, edukt_smiles, reagenz_smiles, dark_mode=dark_mode)
-        
-    # 2. Get API key for LLM fallback
-    key_to_use = api_key or os.environ.get("GEMINI_API_KEY")
-    if not key_to_use:
-        return {
-            "status": "no_api_key",
-            "error_message": "Kein Gemini-API-Schlüssel konfiguriert. Bitte geben Sie einen Schlüssel in der Seitenleiste ein oder setzen Sie GEMINI_API_KEY als Umgebungsvariable."
-        }
+    pathway = detect_pathway(edukt_smiles.strip(), reagenz_smiles.strip())
+    if pathway:
+        return run_rule_engine(pathway, edukt_smiles.strip(), reagenz_smiles.strip(),
+                               dark_mode=dark_mode)
 
-    # 3. Call Gemini API via urllib
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={key_to_use}"
-    
-    prompt = f"""
-You are an expert organic chemist. Predict the chemical reaction product and step-by-step mechanism pathway for:
-Reactant (Edukt) SMILES: {edukt_smiles}
-Reagent SMILES: {reagenz_smiles}
-
-Respond ONLY with a valid JSON object matching this schema:
-{{
-  "status": "success",
-  "model_metadata": {{
-    "name": "Gemini-1.5-Flash",
-    "version": "1.5",
-    "description": "AI predicted reaction pathway and intermediates"
-  }},
-  "prediction": {{
-    "product_smiles": "SMILES of primary organic product",
-    "byproduct_smiles": "SMILES of byproduct",
-    "confidence_score": 0.0 to 1.0,
-    "pathway": [
-      {{
-        "step": 1,
-        "description": "Detailed explanation of step 1 in German",
-        "intermediate_smiles": "SMILES of the chemical structure representing this intermediate/reactant state in this step"
-      }}
-    ]
-  }}
-}}
-
-If the input is chemically nonsensical or the reaction is impossible, return:
-{{
-  "status": "error",
-  "error_message": "Detailed explanation of why this reaction is invalid or cannot be predicted in German"
-}}
-
-Strict rules:
-1. Make sure all SMILES (product_smiles, byproduct_smiles, and intermediate_smiles for each step) are chemically valid and parseable by RDKit.
-2. The description in pathway steps MUST be written in German.
-3. Keep the number of mechanism steps reasonable (usually 2 to 4 steps).
-4. Do NOT wrap the JSON response in ```json ``` markdown code blocks. Return ONLY the raw JSON string.
-"""
-
-    headers = {"Content-Type": "application/json"}
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt}
-                ]
-            }
-        ],
-        "generationConfig": {
-            "responseMimeType": "application/json"
-        }
+    return {
+        "status": "no_match",
+        "error_message": (
+            "Fuer diese Kombination ist kein Mechanismus hinterlegt. "
+            f"Bekannt sind: {', '.join(sorted(PATHWAYS))}."
+        ),
     }
-
-    try:
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-        
-        with urllib.request.urlopen(req, timeout=15) as response:
-            res_data = response.read().decode("utf-8")
-            res_json = json.loads(res_data)
-            
-            candidate = res_json.get("candidates", [{}])[0]
-            part = candidate.get("content", {}).get("parts", [{}])[0]
-            text = part.get("text", "").strip()
-            
-            prediction = json.loads(text)
-            
-            # Post-process LLM results to render SVGs in UI format
-            if prediction.get("status") == "success":
-                pred = prediction.get("prediction", {})
-                for idx, step in enumerate(pred.get("pathway", [])):
-                    inter_smiles = step.get("intermediate_smiles", "")
-                    if inter_smiles:
-                        step["intermediate_svg"] = smiles_to_chemdraw_svg(inter_smiles, dark_mode=dark_mode)
-            return prediction
-            
-    except urllib.error.HTTPError as e:
-        try:
-            err_body = e.read().decode("utf-8")
-            err_json = json.loads(err_body)
-            msg = err_json.get("error", {}).get("message", str(e))
-        except Exception:
-            msg = str(e)
-        return {
-            "status": "error",
-            "error_message": f"Gemini API HTTP-Fehler ({e.code}): {msg}"
-        }
-    except Exception as e:
-        return {
-            "status": "error",
-            "error_message": f"Unerwarteter Fehler bei der API-Anfrage: {str(e)}"
-        }

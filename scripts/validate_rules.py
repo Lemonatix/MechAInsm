@@ -22,9 +22,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from rdkit import Chem, rdBase
 
-from core.engine import molecular_formula, total_charge
-from core.mechanism import predict_mechanism
+from core.engine import matches, molecular_formula, run_rule, total_charge, RuleError
 from core.reactions import RULES, rule_by_key
+
+
+def predict_mechanism(edukt_smiles: str, reagenz_smiles: str) -> dict:
+    """Regelauswahl und -ausfuehrung.
+
+    Bewusst lokal im Testskript: core/mechanism.py gehoert inzwischen zu einer
+    anderen Engine mit abweichender Signatur.
+    """
+    educt = Chem.MolFromSmiles(edukt_smiles.strip())
+    reagent = Chem.MolFromSmiles(reagenz_smiles.strip())
+    if educt is None or reagent is None:
+        return {"status": "invalid_input", "error_message": "SMILES nicht lesbar"}
+
+    for rule in RULES:
+        for first, second, swapped in ((educt, reagent, False), (reagent, educt, True)):
+            if matches(first, rule.educt_smarts) and matches(second, rule.reagent_smarts):
+                try:
+                    prediction = run_rule(rule, first, second)
+                except RuleError as exc:
+                    return {"status": "error", "error_message": str(exc)}
+                prediction["roles_swapped"] = swapped
+                return {"status": "success", "prediction": prediction}
+
+    return {"status": "no_match", "error_message": "keine Regel gefunden"}
 
 #: rule_key -> (Edukt, Reagenz, erwartetes Hauptprodukt)
 CASES = {

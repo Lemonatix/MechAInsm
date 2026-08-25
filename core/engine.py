@@ -138,6 +138,34 @@ def apply_step(species: list, smarts: str) -> list:
     raise RuleError(f"Schritt lieferte kein sanitisierbares Produkt: {smarts}")
 
 
+def apply_step_tracked(species: list, smarts: str, next_uid: int):
+    """Wie :func:`apply_step`, fuehrt aber die Atom-Identitaeten mit.
+
+    Liefert ``(neuer_zustand, verbrauchte_edukte, reaktion, naechste_uid)``.
+    Die verbrauchten Edukte werden mitgegeben, weil die Zuordnung der uids
+    ueber die Template-Indizes der Reaktion laeuft.
+    """
+    from core.electron_flow import propagate_uids
+
+    rxn = _reaction(smarts)
+    options = _index_options(rxn, species)
+    if any(not choices for choices in options):
+        raise RuleError(f"Kein passender Reaktionspartner fuer Schritt: {smarts}")
+
+    with rdBase.BlockLogs():
+        for combo in _distinct_combinations(options):
+            reactants = tuple(species[j] for j in combo)
+            for product_set in rxn.RunReactants(reactants):
+                sanitized = [_sanitized(p) for p in product_set]
+                if any(p is None for p in sanitized):
+                    continue
+                next_uid = propagate_uids(sanitized, rxn, reactants, next_uid)
+                spectators = [s for j, s in enumerate(species) if j not in combo]
+                return sanitized + spectators, list(reactants), rxn, next_uid
+
+    raise RuleError(f"Schritt lieferte kein sanitisierbares Produkt: {smarts}")
+
+
 def molecular_formula(species: list) -> dict[str, int]:
     """Summenformel des Gesamtzustands als Element -> Anzahl (inkl. H)."""
     counts: dict[str, int] = {}

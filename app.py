@@ -1,4 +1,3 @@
-import os
 import streamlit as st
 from models.chem_ai import ChemAI
 from core.vector_renderer import VectorRenderer
@@ -6,6 +5,13 @@ from core.cdxml_parser import CDXMLParser
 from models.validator import ChemicalValidator
 from models.nmr_predictor import NMRPredictor
 from core.nmr_renderer import NMRRenderer
+
+
+@st.cache_data(show_spinner="Berechne NMR-Spektren...")
+def predict_nmr_cached(smiles: str) -> dict:
+    """Die NMR-Vorhersage haengt nur am SMILES. Ohne Cache lief sie bei jedem
+    Rerun erneut, also bei jedem Klick irgendwo in der App."""
+    return NMRPredictor.predict_nmr(smiles)
 
 def is_valid_smiles(smiles: str) -> bool:
     """
@@ -612,11 +618,6 @@ st.sidebar.markdown(clean_html("""
 </div>
 """), unsafe_allow_html=True)
 
-model_mode_input = st.sidebar.selectbox(
-    "Vorhersage-Modell",
-    options=["Lokale Neuro-Symbolische AI (Offline)", "Gemini-1.5-Flash (Benötigt API-Key)"],
-    help="Wählen Sie, ob die Reaktionen komplett offline lokal berechnet werden sollen oder via Gemini generative KI."
-)
 
 visual_style_input = st.sidebar.selectbox(
     "Darstellungs-Stil",
@@ -624,18 +625,12 @@ visual_style_input = st.sidebar.selectbox(
     help="Wählen Sie, ob die Moleküle im modernen Dunkelmodus oder im klassischen wissenschaftlichen Publikationsstil (Schwarz auf Weiß) dargestellt werden."
 )
 
-api_key_input = st.sidebar.text_input(
-    "Gemini API-Schlüssel",
-    type="password",
-    help="Tragen Sie hier Ihren Gemini API-Schlüssel ein (nur bei Gemini-Modus erforderlich).",
-    value=os.environ.get("GEMINI_API_KEY", "")
-)
-
 st.sidebar.markdown("---")
 st.sidebar.markdown(clean_html("""
 <div style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;">
-    <p><strong>Lokale AI (Offline):</strong> Berechnet Mechanismen direkt auf Ihrem System mit 100 % ACS-konformen Koordinaten und roten Elektronenpfeilen.</p>
-    <p>Für freie chemische Entdeckungen außerhalb der Standardwege aktivieren Sie den Gemini-Modus.</p>
+    <p><strong>Lokale Engine:</strong> Mechanismus- und NMR-Vorhersage laufen vollständig auf Ihrem System — kein API-Schlüssel, kein Modell-Dienst.</p>
+    <p>Deckt keine Regel die Kombination ab, wird das gemeldet, statt eine Vorhersage zu raten.</p>
+    <p style="color: #64748b;">Einzige Ausnahme: der Struktur-Editor im zweiten Tab lädt JSME von einem externen CDN.</p>
 </div>
 """), unsafe_allow_html=True)
 
@@ -781,16 +776,8 @@ if "last_inputs" not in st.session_state:
 
 if submit_button:
     with st.spinner("Berechne Reaktionsmechanismus..."):
-        force_llm = (model_mode_input == "Gemini-1.5-Flash (Benötigt API-Key)")
-        force_local = (model_mode_input == "Lokale Neuro-Symbolische AI (Offline)")
         dark_mode = (visual_style_input == "Dark-Mode (Modern)")
-        prediction_result = ChemAI.predict_mechanism(
-            edukt_input, 
-            reagenz_input, 
-            api_key=api_key_input, 
-            force_llm=force_llm,
-            force_local=force_local
-        )
+        prediction_result = ChemAI.predict_mechanism(edukt_input, reagenz_input)
         st.session_state.prediction_result = prediction_result
         st.session_state.last_inputs = (edukt_input, reagenz_input)
 
@@ -799,10 +786,10 @@ if st.session_state.prediction_result is not None:
     prediction_result = st.session_state.prediction_result
     last_edukt, last_reagenz = st.session_state.last_inputs
     
-    if prediction_result.get("status") == "no_api_key":
-        st.warning(f"🔑 {prediction_result.get('error_message')}")
+    if prediction_result.get("status") == "no_match":
+        st.warning(prediction_result.get("error_message", "Keine passende Regel gefunden."))
     elif prediction_result.get("status") == "error":
-        st.error(f"❌ {prediction_result.get('error_message')}")
+        st.error(prediction_result.get("error_message", "Unbekannter Fehler."))
     elif prediction_result.get("status") == "success":
         # Extract product details
         pred = prediction_result.get("prediction", {})
@@ -1101,17 +1088,32 @@ if st.session_state.prediction_result is not None:
                             )
                             
             with tab3:
-                st.write("### 📊 NMR-Spektroskopie (Spektren-Vorhersage)")
+                st.write("### NMR-Spektroskopie (Spektren-Vorhersage)")
                 if steps:
-                    with st.spinner("Berechne NMR-Spektren..."):
-                        nmr_data = NMRPredictor.predict_nmr(product_smiles, api_key=api_key_input)
-                        
-                        # 1. 1H NMR Plot
-                        fig_1h = NMRRenderer.render_1h_spectrum(nmr_data.get("1H", []), dark_mode=dark_mode)
-                        st.plotly_chart(fig_1h, use_container_width=True)
-                        
-                        # 2. 13C NMR Plot
-                        fig_13c = NMRRenderer.render_13c_spectrum(nmr_data.get("13C", []), dark_mode=dark_mode)
-                        st.plotly_chart(fig_13c, use_container_width=True)
+                    nmr_data = predict_nmr_cached(product_smiles)
+
+                    source = nmr_data.get("source")
+                    if source == "error":
+                        st.error(nmr_data.get("error_message", "NMR-Vorhersage fehlgeschlagen."))
+                    else:
+                        # Woher die Werte stammen, gehört sichtbar in die Oberfläche:
+                        # ein abgeschätztes Spektrum ist kein Messwert.
+                        if source == "reference":
+                            st.success(
+                                f"Kuratiertes Literaturspektrum: {nmr_data.get('compound', '')}")
+                        else:
+                            st.info(
+                                "Regelbasierte Abschätzung — Größenordnung und Reihenfolge "
+                                "sind belastbar, die Einzelwerte nicht auf die zweite "
+                                "Nachkommastelle.")
+                        if nmr_data.get("note"):
+                            st.caption(nmr_data["note"])
+
+                        st.plotly_chart(
+                            NMRRenderer.render_1h_spectrum(nmr_data.get("1H", []), dark_mode=dark_mode),
+                            use_container_width=True)
+                        st.plotly_chart(
+                            NMRRenderer.render_13c_spectrum(nmr_data.get("13C", []), dark_mode=dark_mode),
+                            use_container_width=True)
                 else:
                     st.info("Generieren Sie zuerst einen Mechanismus, um die NMR-Vorhersage des Produkts zu sehen.")

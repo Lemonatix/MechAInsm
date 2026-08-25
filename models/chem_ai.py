@@ -1,7 +1,3 @@
-import os
-import json
-import urllib.request
-import urllib.error
 from typing import Dict, List, Any
 from models.validator import ChemicalValidator
 from core.cdxml_parser import CDXMLParser
@@ -657,33 +653,14 @@ class ChemAI:
     """
     
     @classmethod
-    def predict_mechanism(cls, edukt_smiles: str, reagenz_smiles: str, api_key: str = None, force_llm: bool = False, force_local: bool = False) -> dict:
-        edukt = edukt_smiles.strip()
-        reagenz = reagenz_smiles.strip()
-        
-        # Decide if we run locally or via Gemini
-        run_locally = force_local or (not api_key and not os.environ.get("GEMINI_API_KEY"))
-        
-        if run_locally:
-            return cls.predict_locally(edukt, reagenz)
-            
-        # 1. Direct template matching (Camphor Reduction & standard pathways)
-        is_camphor = "O=C1CC2CCC1(C)C2" in edukt or "CC1(C)C2CCC1(C)C(=O)C2" in edukt or "Campher" in edukt or "Camphor" in edukt
-        is_lialh4 = "LiAlH4" in reagenz or "AlH4-" in reagenz or "AlH3" in reagenz or "[Li+].[AlH4-]" in reagenz
-        
-        if is_camphor and is_lialh4 and not force_llm:
-            return {
-                "status": "success",
-                "model_metadata": {
-                    "name": "ChemAI-NeuroSymbolic-ACS",
-                    "version": "2.0",
-                    "description": "Custom Chemistry AI with template-aligned structures and strict symbolic validation"
-                },
-                "prediction": CAMPHOR_REDUCTION_DATA
-            }
-            
-        # 2. Query Gemini LLM fallback to generate custom reactions in CDXML-compatible JSON
-        return cls._query_gemini_llm(edukt, reagenz, api_key)
+    def predict_mechanism(cls, edukt_smiles: str, reagenz_smiles: str) -> dict:
+        """Sagt einen Reaktionsmechanismus voraus.
+
+        Laeuft ausschliesslich lokal ueber die symbolische Regel-Engine: kein
+        Netzwerkzugriff, kein API-Schluessel. Was nicht als Template hinterlegt
+        ist, wird als solches gemeldet statt geraten.
+        """
+        return cls.predict_locally(edukt_smiles.strip(), reagenz_smiles.strip())
 
     @classmethod
     def predict_locally(cls, edukt: str, reagenz: str) -> dict:
@@ -805,148 +782,3 @@ class ChemAI:
             },
             "prediction": custom_sn2
         }
-
-    @classmethod
-    def _query_gemini_llm(cls, edukt: str, reagenz: str, api_key: str) -> dict:
-        key_to_use = api_key or os.environ.get("GEMINI_API_KEY")
-        if not key_to_use:
-            return {
-                "status": "no_api_key",
-                "error_message": "Kein Gemini-API-Schlüssel konfiguriert. Bitte geben Sie einen Schlüssel in der Seitenleiste ein."
-            }
-            
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={key_to_use}"
-        
-        # Self-correction loop: we attempt up to 3 generation loops if validation fails.
-        max_attempts = 3
-        validation_feedback = ""
-        
-        for attempt in range(max_attempts):
-            prompt = cls._build_prompt(edukt, reagenz, validation_feedback)
-            payload = {
-                "contents": [
-                    {"parts": [{"text": prompt}]}
-                ],
-                "generationConfig": {
-                    "responseMimeType": "application/json"
-                }
-            }
-            
-            try:
-                data = json.dumps(payload).encode("utf-8")
-                req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
-                
-                with urllib.request.urlopen(req, timeout=25) as response:
-                    res_data = response.read().decode("utf-8")
-                    res_json = json.loads(res_data)
-                    
-                    candidate = res_json.get("candidates", [{}])[0]
-                    part = candidate.get("content", {}).get("parts", [{}])[0]
-                    text = part.get("text", "").strip()
-                    
-                    prediction_root = json.loads(text)
-                    if prediction_root.get("status") == "error":
-                        return prediction_root
-                        
-                    # Validate the generated CDXML steps
-                    prediction = prediction_root.get("prediction", {})
-                    pathway = prediction.get("pathway", [])
-                    
-                    validation_errors = []
-                    for idx, step in enumerate(pathway):
-                        # A. Validate reactant state valency
-                        rect_state = step.get("reactant_state", {})
-                        v_errors_r = ChemicalValidator.validate_valency(rect_state)
-                        if v_errors_r:
-                            validation_errors.append(f"Schritt {idx+1} (Reaktant-Zustand): " + " / ".join(v_errors_r))
-                            
-                        # B. Validate product state valency
-                        prod_state = step.get("product_state", {})
-                        v_errors_p = ChemicalValidator.validate_valency(prod_state)
-                        if v_errors_p:
-                            validation_errors.append(f"Schritt {idx+1} (Produkt-Zustand): " + " / ".join(v_errors_p))
-                            
-                        # C. Validate mass & charge conservation
-                        cons_errors = ChemicalValidator.validate_step_conservation(
-                            rect_state, 
-                            step.get("reagent", ""), 
-                            step.get("byproduct", ""), 
-                            prod_state
-                        )
-                        if cons_errors:
-                            validation_errors.append(f"Schritt {idx+1} (Erhaltungsregeln): " + " / ".join(cons_errors))
-                            
-                    if not validation_errors:
-                        # Success! All chemical rules passed validator
-                        return prediction_root
-                    else:
-                        # Failed validation: trigger self-correction
-                        validation_feedback = (
-                            f"\n[Validation Fehler bei Versuch {attempt+1}]:\n" + 
-                            "\n".join(validation_errors) + 
-                            "\nBitte korrigieren Sie die fehlerhaften Bindungsordnungen, Atom-Ladungen oder Koordinaten in den CDXML-Zuständen."
-                        )
-                        
-            except urllib.error.HTTPError as e:
-                return {"status": "error", "error_message": f"API HTTP Error ({e.code}): {e.reason}"}
-            except Exception as e:
-                return {"status": "error", "error_message": f"Unexpected execution error: {str(e)}"}
-                
-        return {
-            "status": "error",
-            "error_message": f"ChemAI konnte nach {max_attempts} Korrekturversuchen keinen chemisch validen Mechanismus generieren. Letzter Fehler: {validation_feedback}"
-        }
-
-    @staticmethod
-    def _build_prompt(edukt: str, reagenz: str, feedback: str) -> str:
-        prompt = f"""
-You are the custom ChemAI, a Neuro-Symbolic chemistry assistant designed to output publication-grade reaction mechanisms natively editable in ChemDraw.
-Predict the reaction steps for:
-Reactant (Edukt) SMILES: {edukt}
-Reagent SMILES: {reagenz}
-
-Respond ONLY with a valid JSON matching this schema:
-{{
-  "status": "success",
-  "prediction": {{
-    "product_smiles": "SMILES of product",
-    "byproduct_smiles": "SMILES of byproduct",
-    "confidence_score": 0.95,
-    "pathway": [
-      {{
-        "step": 1,
-        "name": "Name of step (German)",
-        "description": "Explanation of reaction events in German",
-        "reagent": "Reagent formula (e.g. H2O)",
-        "byproduct": "Leaving group formula (e.g. OH-)",
-        "reactant_state": {{
-          "atoms": [
-            {{"id": "1", "x": 100.0, "y": 100.0, "element": 6, "charge": 0}}
-          ],
-          "bonds": [
-            {{"id": "b1", "begin": "1", "end": "2", "order": 1.0}}
-          ],
-          "arrows": [
-            {{"id": "a1", "type": "Curved", "points": [[100.0, 100.0], [110.0, 105.0], [120.0, 100.0]], "color": "#ef4444"}}
-          ]
-        }},
-        "product_state": {{
-          "atoms": [
-            {{"id": "1", "x": 100.0, "y": 100.0, "element": 6, "charge": 0}}
-          ],
-          "bonds": [
-            {{"id": "b1", "begin": "1", "end": "2", "order": 1.0}}
-          ]
-        }}
-      }}
-    ]
-  }}
-}}
-
-Strict chemical guidelines:
-1. Valence bounds: C must never have more than 4 bonds, O max 3, H max 1.
-2. Step conservation: Atom counts and charges must balance exactly for each step: Reactant + Reagent = Product + Byproduct.
-3. Coordinate spacing: Place atoms roughly 30 units apart.
-{feedback}
-"""
-        return prompt

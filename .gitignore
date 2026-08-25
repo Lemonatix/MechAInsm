@@ -22,3 +22,6 @@ __pycache__/
 # Local logs and temporary testing outputs
 *.log
 test_output.log
+
+# Claude Code local config
+.claude/
