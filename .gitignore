@@ -27,5 +27,4 @@ test_output.log
 .claude/
 
 # Trainingsdaten (Download) und Zwischenspeicher
-data/
 models/*.log.json
