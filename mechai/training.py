@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 
 from mechai.data_uspto import MechExample
-from mechai.features import (PAIR_ATOM, PAIR_BOND, SINGLE_ATOM, Graph, source_atoms,
+from mechai.features import (HOMOLYSIS, PAIR_ATOM, PAIR_BOND, SINGLE_ATOM, Graph, source_atoms,
                              trajectory)
 from mechai.model import MechanismNet, collate, global_source_index, segment_log_softmax
 
@@ -38,7 +38,11 @@ def _compact(graph: Graph) -> Graph:
 
 
 def split_of(example: MechExample) -> str:
-    """Deterministische Aufteilung nach Reaktion: 92 % Training, 4 % Validierung, 4 % Test."""
+    """Deterministische Aufteilung nach Reaktion: 92 % Training, 4 % Validierung, 4 % Test.
+    OC-Praktikums-Varianten gehen immer ins Training (die Originale sind gar
+    nicht im Datensatz, sie testet scripts/eval_oclab.py)."""
+    if example.source == "oclab":
+        return "train"
     digest = int(hashlib.md5((example.reaction or str(id(example))).encode()).hexdigest()[:8], 16)
     bucket = digest % 100
     return "test" if bucket < 4 else "val" if bucket < 8 else "train"
@@ -71,6 +75,9 @@ def load_examples(csv_path: str, cache: str, rules_per_rule: int = 400,
     examples += data_rules.generate(per_rule=rules_per_rule)
     print("Synthetische Radikalmechanismen:")
     examples += data_radicals.generate()
+    from mechai import oclab
+    print("OC-Praktikum (Varianten, Originale bleiben Test):")
+    examples += oclab.examples()
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     with open(cache, "wb") as handle:
         pickle.dump(examples, handle)
@@ -142,17 +149,22 @@ def compute_loss(model: MechanismNet, samples: Sequence[Sample],
 
     # --- Ziel von Einzelelektron-Pfeilen (selten: je Graph einzeln)
     single_idx = [i for i, s in enumerate(samples)
-                  if s.tgt >= 0 and s.graph.source_kind(s.src) == SINGLE_ATOM]
+                  if s.tgt >= 0 and s.graph.source_kind(s.src) in (SINGLE_ATOM, HOMOLYSIS)]
     single_losses, single_correct = [], []
     for i in single_idx:
         s, g = samples[i], graphs[i]
         no, eo = int(cpu_batch["node_offsets"][i]), int(cpu_batch["edge_offsets"][i])
-        origin, _ = source_atoms(g, s.src)
-        sl = model.single_target_logits(
-            h[no:no + g.n], e[eo:eo + g.e],
-            torch.from_numpy(g.edge_index.astype(np.int64)).to(dev), origin,
-            torch.from_numpy(s.dist.astype(np.int64)).to(dev),
-            torch.from_numpy(s.order.astype(np.int64)).to(dev))
+        origin, pivot = source_atoms(g, s.src)
+        dist = torch.from_numpy(s.dist.astype(np.int64)).to(dev)
+        order = torch.from_numpy(s.order.astype(np.int64)).to(dev)
+        if g.source_kind(s.src) == HOMOLYSIS:
+            edge = s.src - 2 * g.n - g.e
+            sl = model.bond_single_target_logits(h[no:no + g.n], e[eo + edge],
+                                                 origin, pivot, dist, order)
+        else:
+            sl = model.single_target_logits(
+                h[no:no + g.n], e[eo:eo + g.e],
+                torch.from_numpy(g.edge_index.astype(np.int64)).to(dev), origin, dist, order)
         sl = sl.masked_fill(~torch.from_numpy(s.tmask).to(dev), -1e9)
         lp = torch.log_softmax(sl, -1)
         single_losses.append(-lp[s.tgt])
