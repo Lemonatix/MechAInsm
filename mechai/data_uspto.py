@@ -69,7 +69,38 @@ class _Resolver:
                     self.last_h[parent] = uid
 
 
+def _to_radical_move(arrow, state: MechState, res: _Resolver) -> Move:
+    """Erweiterte Notation fuer Einelektronen-Pfeile: (Quelle, Ziel, Art) mit
+    Art in set | homolysis | combine | radical_attack."""
+    source, target, kind = arrow
+    if kind == "homolysis":
+        a, b = (res.atom(x, state) for x in source)
+        res.touch(state, a, b)
+        return Move(target=b, source_bond=(a, b), kind="homolysis")
+    if kind == "set":
+        c = res.atom(target, state)
+        if isinstance(source, (list, tuple)):
+            a, b = (res.atom(x, state) for x in source)
+            res.touch(state, a, b, c)
+            return Move(target=c, source_bond=(a, b), kind="set")
+        s = res.atom(source, state)
+        res.touch(state, s, c)
+        return Move(target=c, source_atom=s, kind="set")
+    s = res.atom(source, state)
+    if kind == "combine":
+        c = res.atom(target, state)
+        res.touch(state, s, c)
+        return Move(target=c, source_atom=s, kind="combine")
+    if kind == "radical_attack":
+        b, c = (res.atom(x, state) for x in target)
+        res.touch(state, s, b, c)
+        return Move(target=b, source_atom=s, kind="radical_attack", target_bond=(b, c))
+    raise MoveError(f"Unbekannte Pfeilart {kind}")
+
+
 def _to_move(arrow, state: MechState, res: _Resolver) -> Move:
+    if len(arrow) == 3:
+        return _to_radical_move(arrow, state, res)
     source, target = arrow
     if isinstance(source, (list, tuple)):
         a, b = (res.atom(x, state) for x in source)
