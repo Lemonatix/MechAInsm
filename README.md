@@ -24,12 +24,15 @@ Ein Zustand ist der Graph aller Atome (H explizit, Aromaten kekulisiert). Ein Pf
 | freies Elektronenpaar an `s` → Atom `c` | Bindung s–c entsteht bzw. wird um eins erhöht; `s` +1, `c` −1 |
 | Bindung `a–b` → Atom `c` | a–b wird um eins schwächer; ist `c = b`, behält `b` das Paar (heterolytische Spaltung), sonst entsteht b–c; `a` +1, `c` −1 |
 
+Für Radikalmechanismen gibt es Einelektronen-Pfeile (Fischhaken): Einelektronenübertragung (SET), Homolyse, Radikalkombination und Radikalangriff auf eine Bindung (H-Abstraktion, Addition an C=C). Radikale werden nicht gespeichert, sondern folgen aus der Elektronenbilanz jedes Atoms.
+
 Das Netz (`mechai/model.py`, reines PyTorch, ~0,9 M Parameter) bewertet in jedem Zustand alle möglichen Quellen (freie Paare, gerichtete Bindungen, STOP) und anschließend alle Ziele. Ein Elementarschritt endet, sobald der Zustand wieder valenzkorrekt ist.
 
 **Trainingsdaten**
 
 - [mech-USPTO-31k](https://figshare.com/articles/dataset/mech-USPTO-31k_reaction_dataset/24797220) (Chen et al., *Sci. Data* 2024, CC BY 4.0): ~31 000 Patentreaktionen mit Pfeilfolgen in 63 Mechanismusklassen. Übernommen werden nur Reaktionen, deren Nachspielen exakt das Datensatzprodukt ergibt (~97 %).
 - Synthetische Mechanismen: Die 11 Regeln der Regelbibliothek, angewendet auf automatisch erzeugte Substrate und in explizite Pfeile umgerechnet.
+- Synthetische Radikalmechanismen (`mechai/data_radicals.py`): Grignard-Bildung (R–X + Mg) und radikalische Halogenierung (R–H + X₂, hν).
 
 ---
 
@@ -42,6 +45,7 @@ MechAInsm/
 │   ├── state.py             # Zustand, Pfeil-Semantik, Valenzprüfung
 │   ├── data_uspto.py        # Einlesen von mech-USPTO-31k
 │   ├── data_rules.py        # Synthetische Mechanismen aus der Regelbibliothek
+│   ├── data_radicals.py     # Synthetische Radikalmechanismen
 │   ├── features.py          # Graph-Merkmale, Quell-/Zielkandidaten
 │   ├── model.py             # Graph-Netz (Message Passing + Pfeil-Köpfe)
 │   ├── training.py          # Datensatzaufbau, Verlustfunktion
