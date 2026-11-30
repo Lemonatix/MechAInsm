@@ -464,6 +464,12 @@ def abbreviate(mol: Chem.Mol, protected: Sequence[int] = ()) -> Chem.Mol:
     after = {a.GetIntProp(UID_PROP) for a in condensed.GetAtoms() if a.HasProp(UID_PROP)}
     if (before - after) & protected:
         return mol
+    # Auch das Ankeratom, das die Abkuerzung traegt, darf nicht reagieren
+    # (z.B. die wandernde Arylgruppe der Beckmann-Umlagerung)
+    for atom in condensed.GetAtoms():
+        if atom.HasProp("_displayLabel") and atom.HasProp(UID_PROP) \
+                and atom.GetIntProp(UID_PROP) in protected:
+            return mol
     return condensed
 
 
@@ -498,6 +504,14 @@ def _charge_marks(mol: Chem.Mol, charged: Dict[int, int], coords_of, font_size: 
         centre = coords_of(idx)
         text = _label_text(atom)
         half_w, half_h = _label_half_extents(text, font_size) if text else (0.0, 0.0)
+        if text and len(text) > len(atom.GetSymbol()) and atom.GetDegree():
+            # RDKit schreibt "H3Al" nach links, wenn die Bindungen rechts liegen:
+            # die Beschriftung ist dann nicht um das Atom zentriert
+            sym_w, _ = _label_half_extents(atom.GetSymbol(), font_size)
+            mean_dx = sum(coords_of(n.GetIdx())[0] - centre[0]
+                          for n in atom.GetNeighbors()) / atom.GetDegree()
+            shift = (half_w - sym_w) * (-1.0 if mean_dx > 0 else 1.0)
+            centre = (centre[0] + shift, centre[1])
         blocked = []
         for neighbour in atom.GetNeighbors():
             nx, ny = coords_of(neighbour.GetIdx())
