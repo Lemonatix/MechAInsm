@@ -12,6 +12,10 @@ Aufruf:
   python scripts/train_mechai.py                       # GPU wird automatisch genutzt
   python scripts/train_mechai.py --device cuda --max-nodes 20000 --dim 160 --layers 6
   python scripts/train_mechai.py --limit 3000 --epochs 1      # Schnelltest
+  python scripts/train_mechai.py --snapshot-steps 1000        # zusaetzlich alle 1000 Schritte Abbildungen
+
+Abbildungen (vorhergesagte Mechanismen + Lernkurven) landen nach jeder Epoche in
+models/snapshots/<Datum-Uhrzeit>/index.html, siehe mechai/snapshots.py.
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ import torch  # noqa: E402
 from mechai.model import MechanismNet, save  # noqa: E402
 from mechai.oclab import benchmark, summary  # noqa: E402
 from mechai.predictor import MechAI  # noqa: E402
+from mechai.snapshots import (DEFAULT_PRACTICALS, Snapshotter, example_cases,  # noqa: E402
+                              practical_cases)
 from mechai.training import (batches, build_samples, compute_loss, load_examples, split_of) # noqa: E402
 
 def evaluate(model, samples, max_nodes, rng):
@@ -71,6 +77,15 @@ def main():
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:1 | mps")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--snapshots", default=str(ROOT / "models/snapshots"),
+                        help="Ordner fuer Abbildungen (je Lauf ein Unterordner)")
+    parser.add_argument("--snapshot-steps", type=int, default=0,
+                        help="Abbildungen zusaetzlich alle N Schritte (0 = nur nach jeder Epoche)")
+    parser.add_argument("--snapshot-cases", default=",".join(DEFAULT_PRACTICALS),
+                        help="OC-Praktika fuer die Abbildungen, z.B. P1,P4,P9")
+    parser.add_argument("--snapshot-val", type=int, default=3,
+                        help="Anzahl Validierungs-Mechanismen fuer die Abbildungen")
+    parser.add_argument("--no-snapshots", action="store_true", help="keine Abbildungen")
     parser.add_argument("--oclab-every", type=int, default=1,
                         help="OC-Praktikums-Benchmark alle N Epochen (0 = aus). Nur Anzeige: "
                              "die Originale sind Testdaten und beeinflussen das Speichern nicht.")
@@ -103,6 +118,13 @@ def main():
     val = build_samples(split["val"], class_index)
     print(f"Zustaende: {len(train)} Training, {len(val)} Validierung "f"({time.time() - t0:.0f} s Featurisierung)")
 
+    snap = None
+    if not args.no_snapshots:
+        keys = [k.strip() for k in args.snapshot_cases.split(",") if k.strip()]
+        cases = practical_cases(keys) + example_cases(split["val"], args.snapshot_val, args.seed)
+        snap = Snapshotter(Path(args.snapshots) / time.strftime("%Y%m%d-%H%M"), cases)
+        print(f"Abbildungen: {snap.dir / 'index.html'} ({len(cases)} Mechanismen)")
+
     model = MechanismNet(dim=args.dim, layers=args.layers, num_classes=len(classes)).to(args.device)
     params = sum(p.numel() for p in model.parameters())
     print(f"Modell: {params / 1e6:.2f} M Parameter")
@@ -115,6 +137,8 @@ def main():
 
     best = -1.0
     log = []
+    step_log = []                       # gleitende Werte alle 100 Schritte (Lernkurven)
+    window = {"loss": 0.0, "move_acc": 0.0, "n": 0}
     step = 0
     t_start = time.time()
     for epoch in range(1, args.epochs + 1):
@@ -131,7 +155,15 @@ def main():
             running["loss"] += stats["loss"] * stats["n"]
             running["move_acc"] += stats["move_acc"] * stats["n"]
             running["n"] += stats["n"]
+            window["loss"] += stats["loss"] * stats["n"]
+            window["move_acc"] += stats["move_acc"] * stats["n"]
+            window["n"] += stats["n"]
             if step % 100 == 0:
+                wn = max(window["n"], 1)
+                step_log.append({"step": step, "epoch": epoch, "loss": window["loss"] / wn,
+                                 "move_acc": window["move_acc"] / wn,
+                                 "lr": scheduler.get_last_lr()[0]})
+                window = {"loss": 0.0, "move_acc": 0.0, "n": 0}
                 n = running["n"]
                 rate = n / (time.time() - t_epoch)
                 # Restzeit aus dem bisherigen Tempo (inkl. Validierung/Benchmark frueherer Epochen)
@@ -139,8 +171,13 @@ def main():
                 print(f"  Epoche {epoch} Schritt {step}/{total}  loss {running['loss'] / n:.3f}  "
                       f"Pfeil-Genauigkeit {running['move_acc'] / n:.3f}  ({rate:.0f} Zustaende/s, "
                       f"Rest ca. {duration(per_step * (total - step))})", flush=True)
+            if snap and args.snapshot_steps and step % args.snapshot_steps == 0:
+                snap.mechanisms(model, classes, f"schritt{step:06d}",
+                                f"Epoche {epoch}, Schritt {step}/{total}")
+                snap.progress(step_log, log)
         metrics = evaluate(model, val, args.max_nodes, rng)
         metrics["epoch"] = epoch
+        metrics["step"] = step
         log.append(metrics)
         print(f"Epoche {epoch}: Validierung loss {metrics['loss']:.3f}  Quelle {metrics['src_acc']:.3f}  "
               f"Ziel {metrics['tgt_acc']:.3f}  Pfeil {metrics['move_acc']:.3f}  "f"({time.time() - t_epoch:.0f} s)", flush=True)
@@ -151,6 +188,8 @@ def main():
             metrics["oclab"] = {r["key"]: {"top1": r["top1"], "inter": round(r["inter"], 3)}
                                 for r in results}
             metrics["oclab_top1"] = total_bench["top1"]
+            metrics["oclab_top3"] = total_bench["top3"]
+            metrics["oclab_inter"] = total_bench["inter"]
             print(f"  OC-Praktikum: Produkt {total_bench['top1']}/{total_bench['n']}, "
                   f"Top-3 {total_bench['top3']}/{total_bench['n']}, Zwischenstufen "
                   f"{total_bench['inter']:.0%}  [" + " ".join(
@@ -165,6 +204,11 @@ def main():
             print(f"  gespeichert: {args.out}")
         # Nach jeder Epoche, damit ein abgebrochener Lauf seine Werte behaelt
         Path(args.out).with_suffix(".log.json").write_text(json.dumps(log, indent=2))
+        if snap:
+            snap.mechanisms(model, classes, f"epoche{epoch:02d}",
+                            f"Epoche {epoch}/{args.epochs} (Pfeil {metrics['move_acc']:.3f})")
+            snap.progress(step_log, log)
+            (snap.dir / "steps.json").write_text(json.dumps(step_log))
 
 
 

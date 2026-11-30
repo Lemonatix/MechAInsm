@@ -3,3 +3,4 @@ rdkit
 plotly
 numpy
 torch
+matplotlib

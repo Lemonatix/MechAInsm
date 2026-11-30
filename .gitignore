@@ -28,3 +28,4 @@ test_output.log
 
 # Trainingsdaten (Download) und Zwischenspeicher
 models/*.log.json
+models/snapshots/
