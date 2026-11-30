@@ -86,6 +86,10 @@ class MechanismNet(nn.Module):
         self.set_target = _mlp(3 * dim, dim, 1)
         self.combine_target = _mlp(3 * dim, dim, 1)
         self.attack_target = _mlp(5 * dim, dim, 1)
+        # Ziele von Einzelelektron-Bindungsquellen (SET aus Bindung, Homolyse)
+        self.query_bond_single = _mlp(3 * dim, dim, dim)
+        self.bond_set_target = _mlp(3 * dim, dim, 1)
+        self.homolysis_option = _mlp(dim, dim, 1)
         self.classifier = _mlp(dim, dim, num_classes)
 
     # ---------------------------------------------------------------- Kodierung
@@ -139,6 +143,16 @@ class MechanismNet(nn.Module):
         edge_in = torch.cat([q.expand(b.shape[0], -1), h[b], h[c], e, rel[b]], -1)
         attack_logits = self.attack_target(edge_in).squeeze(-1)
         return torch.cat([set_logits, combine_logits, attack_logits])
+
+    def bond_single_target_logits(self, h, e_edge, origin: int, pivot: int,
+                                  dist, order) -> torch.Tensor:
+        """Ziel-Logits einer Einzelelektron-Bindungsquelle in EINEM Graphen:
+        [set-Ziele N | Homolyse 1]. ``e_edge`` ist das Merkmal der Quellkante."""
+        q = self.query_bond_single(torch.cat([h[origin], h[pivot], e_edge], -1)).unsqueeze(0)
+        n = h.shape[0]
+        rel = self.dist_embed(dist) + self.order_embed(order)
+        set_logits = self.bond_set_target(torch.cat([q.expand(n, -1), h, rel], -1)).squeeze(-1)
+        return torch.cat([set_logits, self.homolysis_option(q[0]).reshape(1)])
 
 
 # -------------------------------------------------------------------- Batches
