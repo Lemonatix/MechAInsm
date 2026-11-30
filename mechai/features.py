@@ -1,13 +1,22 @@
 """
 Uebersetzung eines Mechanismus-Zustands in Modell-Eingaben.
 
-Knoten = Atome (H explizit), Kanten = Bindungen in beide Richtungen.
+Knoten = Atome (H explizit), Kanten = Bindungen in beide Richtungen (E = 2B).
 Alle Merkmale sind kategorial und werden im Modell eingebettet.
 
-Kandidaten fuer die Quelle eines Pfeils:
-  ``0 .. N-1``          freies Elektronenpaar an Atom i
-  ``N .. N+2B-1``       gerichtete Kante k: Bindungselektronen wandern zu ihrem Ende
-  ``N+2B``              STOP (Mechanismus abgeschlossen)
+Quell-Kandidaten eines Pfeils (lokale Indizes je Graph):
+  ``[0, N)``             freies Elektronenpaar an Atom i            (polar)
+  ``[N, N+E)``           gerichtete Kante: Paar wandert zu ihrem Ende (polar)
+  ``[N+E, 2N+E)``        einzelnes Elektron an Atom i             (Radikal: set,
+                         combine, radical_attack)
+  ``[2N+E, 2N+2E)``      Homolyse der Kante (nur Richtung klein -> gross)
+  ``2N+2E``              STOP
+
+Ziel-Kandidaten:
+  polare Quelle:         ``[0, N)`` Atome
+  Einzelelektron-Quelle: ``[0, N)`` set-Ziel, ``[N, 2N)`` combine-Partner,
+                         ``[2N, 2N+E)`` angegriffene Kante (b -> c), Angriff an b
+  Homolyse:              kein Ziel
 """
 
 from __future__ import annotations
@@ -25,10 +34,6 @@ ELEMENTS = ["H", "C", "N", "O", "F", "Cl", "Br", "I", "S", "P", "B", "Si", "Li",
             "Cr", "Os", "Ru", "Fe", "Ni", "Hg", "Ag", "Ca", "Ba", "Ce", "Pt", "Rh"]
 ELEMENT_INDEX = {e: i + 1 for i, e in enumerate(ELEMENTS)}   # 0 = unbekannt
 
-_OUTER = {"H": 1, "B": 3, "C": 4, "N": 5, "O": 6, "F": 7, "Si": 4, "P": 5, "S": 6,
-          "Cl": 7, "Br": 7, "I": 7, "Se": 6, "Li": 1, "Na": 1, "K": 1, "Cs": 1,
-          "Mg": 2, "Al": 3, "Zn": 2}
-
 # Anzahl Kategorien je Knotenmerkmal (Reihenfolge = Spalten von x)
 NODE_VOCAB = [len(ELEMENTS) + 1,  # Element
               7,    # Ladung + 3
@@ -40,6 +45,7 @@ NODE_VOCAB = [len(ELEMENTS) + 1,  # Element
               2,    # im Ring
               5,    # Rolle im letzten Pfeil
               2,    # schon veraendert
+              2,    # Radikal (ungepaartes Elektron)
               ]
 EDGE_VOCAB = [4,    # Ordnung
               2,    # Ring
@@ -48,13 +54,8 @@ EDGE_VOCAB = [4,    # Ordnung
 DIST_BUCKETS = 8    # 0..5, 6 = weiter, 7 = anderes Fragment
 MAX_STEP = 24
 
-
-def lone_pairs(symbol: str, charge: int, valence: int) -> Optional[int]:
-    outer = _OUTER.get(symbol)
-    if outer is None:
-        return None
-    free = outer - charge - valence
-    return max(0, free // 2)
+# Quellarten
+PAIR_ATOM, PAIR_BOND, SINGLE_ATOM, HOMOLYSIS, STOP = range(5)
 
 
 def _ring_atoms_and_bonds(n: int, adj: List[List[int]]) -> Tuple[Set[int], Set[Tuple[int, int]]]:
@@ -101,11 +102,12 @@ def _ring_atoms_and_bonds(n: int, adj: List[List[int]]) -> Tuple[Set[int], Set[T
 @dataclass
 class Graph:
     uids: List[int]
-    x: np.ndarray            # (N, F) int64
-    edge_index: np.ndarray   # (2, E) int64, E = 2B, gerichtet
-    edge_attr: np.ndarray    # (E, 3) int64
-    source_mask: np.ndarray  # (N + E + 1,) bool
-    glob: np.ndarray         # (3,) int64: Schritt, geschlossen, #fehlerhafte Atome
+    x: np.ndarray            # (N, F)
+    edge_index: np.ndarray   # (2, E), gerichtet
+    edge_attr: np.ndarray    # (E, 3)
+    source_mask: np.ndarray  # (2N + 2E + 1,) bool
+    radical: np.ndarray      # (N,) bool
+    glob: np.ndarray         # (3,): Schritt, geschlossenschalig, #fehlerhafte Atome
     closed_shell: bool
 
     @property
@@ -113,8 +115,24 @@ class Graph:
         return len(self.uids)
 
     @property
+    def e(self) -> int:
+        return self.edge_index.shape[1]
+
+    @property
     def num_sources(self) -> int:
-        return self.n + self.edge_index.shape[1] + 1
+        return 2 * self.n + 2 * self.e + 1
+
+    def source_kind(self, src: int) -> int:
+        n, e = self.n, self.e
+        if src < n:
+            return PAIR_ATOM
+        if src < n + e:
+            return PAIR_BOND
+        if src < 2 * n + e:
+            return SINGLE_ATOM
+        if src < 2 * n + 2 * e:
+            return HOMOLYSIS
+        return STOP
 
 
 @dataclass
@@ -128,15 +146,21 @@ class History:
     def after(self, move: Move) -> "History":
         atoms = set(self.touched_atoms)
         bonds = set(self.touched_bonds)
-        if move.source_bond is None:
-            atoms.update((move.source_atom, move.target))
-            bonds.add(bond_key(move.source_atom, move.target))
-        else:
+        atoms.add(move.target)
+        if move.source_atom is not None:
+            atoms.add(move.source_atom)
+            if move.kind in ("pair", "combine"):
+                bonds.add(bond_key(move.source_atom, move.target))
+        if move.source_bond is not None:
             a, b = move.source_bond
-            atoms.update((a, b, move.target))
+            atoms.update((a, b))
             bonds.add(bond_key(a, b))
-            if move.target != b:
+            if move.kind == "pair" and move.target != b:
                 bonds.add(bond_key(b, move.target))
+        if move.target_bond is not None:
+            atoms.update(move.target_bond)
+            bonds.add(bond_key(*move.target_bond))
+            bonds.add(bond_key(move.source_atom, move.target))
         return History(move, frozenset(atoms), frozenset(bonds), self.step + 1)
 
 
@@ -154,29 +178,39 @@ def featurize(state: MechState, history: History) -> Graph:
     role: Dict[int, int] = {}
     last = history.last
     if last is not None:
-        if last.source_bond is None:
+        if last.source_atom is not None:
             role[last.source_atom] = 1
-        else:
+        if last.source_bond is not None:
             role[last.source_bond[0]] = 3
             role[last.source_bond[1]] = 4
         role.setdefault(last.target, 2)
 
+    e = 2 * len(state.bonds)
     x = np.zeros((n, len(NODE_VOCAB)), dtype=np.int64)
-    source_mask = np.ones(n + 2 * len(state.bonds) + 1, dtype=bool)
+    radical = np.zeros(n, dtype=bool)
+    source_mask = np.ones(2 * n + 2 * e + 1, dtype=bool)
     bad = 0
+    any_radical = False
     for i, uid in enumerate(uids):
         sym = state.symbols[uid]
         charge = state.charges[uid]
         val = valences[uid]
         h_count = sum(1 for j in adj[i] if state.symbols[uids[j]] == "H")
-        lp = lone_pairs(sym, charge, val)
+        free = state.nonbonding(uid, val)
+        lp = None if free is None else max(0, free // 2)
+        rad = free is not None and free % 2 == 1
+        radical[i] = rad
+        any_radical |= rad
         ok = state.atom_ok(uid, val)
         bad += 0 if ok else 1
         x[i] = [ELEMENT_INDEX.get(sym, 0), min(max(charge + 3, 0), 6), min(len(adj[i]), 6),
                 min(h_count, 4), min(val, 8), 4 if lp is None else min(lp, 3), int(ok),
-                int(i in ring_atoms), role.get(uid, 0), int(uid in history.touched_atoms)]
+                int(i in ring_atoms), role.get(uid, 0), int(uid in history.touched_atoms),
+                int(rad)]
         if lp == 0:
             source_mask[i] = False
+        if free is not None and free < 1:
+            source_mask[n + e + i] = False
 
     src, dst, attr = [], [], []
     for (a, b), order in state.bonds.items():
@@ -189,49 +223,76 @@ def featurize(state: MechState, history: History) -> Graph:
             attr.append([order, ring, touched])
     edge_index = np.array([src, dst], dtype=np.int64).reshape(2, -1)
     edge_attr = np.array(attr, dtype=np.int64).reshape(-1, 3)
+    # Homolyse nur einmal je Bindung anbieten
+    if e:
+        source_mask[2 * n + e: 2 * n + 2 * e] = edge_index[0] < edge_index[1]
 
-    closed = bad == 0
+    closed = bad == 0 and not any_radical
     source_mask[-1] = closed and history.step > 0
     glob = np.array([min(history.step, MAX_STEP), int(closed), min(bad, 4)], dtype=np.int64)
-    return Graph(uids, x, edge_index, edge_attr, source_mask, glob, closed)
+    return Graph(uids, x, edge_index, edge_attr, source_mask, radical, glob, closed)
 
 
-def source_index(graph: Graph, move: Optional[Move]) -> int:
-    """Index des Quell-Kandidaten fuer einen Pfeil (None = STOP)."""
-    if move is None:
-        return graph.num_sources - 1
-    pos = {u: i for i, u in enumerate(graph.uids)}
-    if move.source_bond is None:
-        return pos[move.source_atom]
-    a, b = pos[move.source_bond[0]], pos[move.source_bond[1]]
+def _edge_lookup(graph: Graph, a: int, b: int) -> int:
     src, dst = graph.edge_index
     hits = np.nonzero((src == a) & (dst == b))[0]
     if len(hits) == 0:
-        raise KeyError("Quellbindung nicht im Graphen")
-    return graph.n + int(hits[0])
+        raise KeyError("Kante nicht im Graphen")
+    return int(hits[0])
+
+
+def encode_move(graph: Graph, move: Optional[Move]) -> Tuple[int, int]:
+    """(Quellindex, Zielindex) eines Pfeils; Ziel -1 bei STOP und Homolyse."""
+    n, e = graph.n, graph.e
+    if move is None:
+        return graph.num_sources - 1, -1
+    pos = {u: i for i, u in enumerate(graph.uids)}
+    if move.kind == "pair":
+        if move.source_bond is None:
+            return pos[move.source_atom], pos[move.target]
+        a, b = (pos[u] for u in move.source_bond)
+        return n + _edge_lookup(graph, a, b), pos[move.target]
+    if move.kind == "homolysis":
+        a, b = sorted(pos[u] for u in move.source_bond)
+        return 2 * n + e + _edge_lookup(graph, a, b), -1
+    s = n + e + pos[move.source_atom]
+    if move.kind == "set":
+        return s, pos[move.target]
+    if move.kind == "combine":
+        return s, n + pos[move.target]
+    b, c = (pos[u] for u in move.target_bond)
+    return s, 2 * n + _edge_lookup(graph, b, c)
 
 
 def source_atoms(graph: Graph, src: int) -> Tuple[int, int]:
     """(Ursprungsatom, Pivot) als Knotenindizes. Pivot = Atom, an dem die neue
     Bindung entsteht bzw. das die Elektronen erhaelt."""
-    if src < graph.n:
+    n, e = graph.n, graph.e
+    kind = graph.source_kind(src)
+    if kind == PAIR_ATOM:
         return src, src
-    edge = src - graph.n
+    if kind == PAIR_BOND:
+        edge = src - n
+    elif kind == SINGLE_ATOM:
+        i = src - n - e
+        return i, i
+    else:
+        edge = src - 2 * n - e
     return int(graph.edge_index[0, edge]), int(graph.edge_index[1, edge])
 
 
 def target_features(graph: Graph, src: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Fuer eine gewaehlte Quelle: Distanz-Bucket und Bindungsordnung jedes
-    Atoms zum Pivot sowie die Maske erlaubter Ziele."""
+    Atoms zum Pivot sowie die Maske erlaubter Ziele (Laenge N bzw. 2N+E)."""
     origin, pivot = source_atoms(graph, src)
     n = graph.n
     adj: List[List[int]] = [[] for _ in range(n)]
     order_to_pivot = np.zeros(n, dtype=np.int64)
     s, d = graph.edge_index
-    for e in range(s.shape[0]):
-        adj[s[e]].append(d[e])
-        if s[e] == pivot:
-            order_to_pivot[d[e]] = graph.edge_attr[e, 0]
+    for k in range(s.shape[0]):
+        adj[s[k]].append(d[k])
+        if s[k] == pivot:
+            order_to_pivot[d[k]] = graph.edge_attr[k, 0]
     dist = np.full(n, 7, dtype=np.int64)
     dist[pivot] = 0
     queue = deque([pivot])
@@ -239,39 +300,66 @@ def target_features(graph: Graph, src: int) -> Tuple[np.ndarray, np.ndarray, np.
         u = queue.popleft()
         for v in adj[u]:
             if dist[v] == 7:
-                dist[v] = min(dist[u] + 1, 6) if dist[u] < 6 else 6
+                dist[v] = min(dist[u] + 1, 6)
                 queue.append(v)
+
+    kind = graph.source_kind(src)
+    if kind == SINGLE_ATOM:
+        set_mask = np.ones(n, dtype=bool)
+        set_mask[origin] = False
+        combine_mask = graph.radical.copy()
+        combine_mask[origin] = False
+        if not graph.radical[origin]:
+            combine_mask[:] = False
+        edge_mask = (s != origin) & (d != origin) & bool(graph.radical[origin])
+        return dist, order_to_pivot, np.concatenate([set_mask, combine_mask, edge_mask])
+
     mask = np.ones(n, dtype=bool)
     mask[origin] = False
-    if src < n:
+    if kind == PAIR_ATOM:
         mask[pivot] = False
     return dist, order_to_pivot, mask
 
 
-def move_from_indices(graph: Graph, src: int, tgt: int) -> Optional[Move]:
-    if src == graph.num_sources - 1:
+def decode_move(graph: Graph, src: int, tgt: int) -> Optional[Move]:
+    n, e = graph.n, graph.e
+    kind = graph.source_kind(src)
+    uid = graph.uids
+    if kind == STOP:
         return None
     origin, pivot = source_atoms(graph, src)
-    if src < graph.n:
-        return Move(target=graph.uids[tgt], source_atom=graph.uids[origin])
-    return Move(target=graph.uids[tgt],
-                source_bond=(graph.uids[origin], graph.uids[pivot]))
+    if kind == PAIR_ATOM:
+        return Move(target=uid[tgt], source_atom=uid[origin])
+    if kind == PAIR_BOND:
+        return Move(target=uid[tgt], source_bond=(uid[origin], uid[pivot]))
+    if kind == HOMOLYSIS:
+        return Move(target=uid[pivot], source_bond=(uid[origin], uid[pivot]), kind="homolysis")
+    if tgt < n:
+        return Move(target=uid[tgt], source_atom=uid[origin], kind="set")
+    if tgt < 2 * n:
+        return Move(target=uid[tgt - n], source_atom=uid[origin], kind="combine")
+    edge = tgt - 2 * n
+    b, c = int(graph.edge_index[0, edge]), int(graph.edge_index[1, edge])
+    return Move(target=uid[b], source_atom=uid[origin], kind="radical_attack",
+                target_bond=(uid[b], uid[c]))
 
 
 def trajectory(state: MechState, moves: Sequence[Move]):
-    """Erzeugt (Graph, Quell-Index, Ziel-Index, Distanz, Ordnung, Zielmaske)
-    fuer jeden Pfeil einer Pfeilfolge und abschliessend STOP."""
+    """(Graph, Quelle, Ziel, Distanz, Ordnung, Zielmaske) fuer jeden Pfeil
+    einer Pfeilfolge und abschliessend STOP."""
     history = History()
     out = []
     for move in list(moves) + [None]:
         graph = featurize(state, history)
-        src = source_index(graph, move)
+        src, tgt = encode_move(graph, move)
         if move is None:
             out.append((graph, src, -1, None, None, None))
             break
-        dist, order, mask = target_features(graph, src)
-        tgt = graph.uids.index(move.target)
-        out.append((graph, src, tgt, dist, order, mask))
+        if tgt < 0:
+            out.append((graph, src, -1, None, None, None))
+        else:
+            dist, order, mask = target_features(graph, src)
+            out.append((graph, src, tgt, dist, order, mask))
         state = state.apply(move)
         history = history.after(move)
     return out
