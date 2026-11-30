@@ -85,6 +85,16 @@ class MechAI:
         self.path = path
 
     @classmethod
+    def from_model(cls, model, classes) -> "MechAI":
+        """Vorhersage mit einem Modell im Speicher (z.B. waehrend des Trainings).
+        Die Suche laeuft auf der CPU, daher eine CPU-Kopie im Eval-Modus."""
+        import copy
+        ai = cls.__new__(cls)
+        ai.model = copy.deepcopy(model).cpu().eval()
+        ai.classes, ai.extra, ai.path = list(classes), {}, "<speicher>"
+        return ai
+
+    @classmethod
     def get(cls, path: str = DEFAULT_MODEL) -> "MechAI":
         if path not in cls._instances:
             cls._instances[path] = cls(path)
