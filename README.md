@@ -1,18 +1,35 @@
 # MechAInsm
 
-**MechAInsm** (Mechanical AI for Chemistry) ist eine interaktive Streamlit-Webanwendung zur Vorhersage chemischer Reaktionsmechanismen und zur automatischen Visualisierung von Molekülstrukturen im akademischen ChemDraw-Stil (ACS-Dokument-1996-Standard).
-
-Die Anwendung läuft vollständig **RDKit-frei** unter Verwendung einer direkten Vektor-Rendering-Pipeline und bietet eine Live-Validierung formaler Ladungen und Valenzen sowie simulierte NMR-Spektren.
+**MechAInsm** (Mechanical AI for Chemistry) ist eine interaktive Streamlit-Webanwendung, die Reaktionsmechanismen mit einem selbst trainierten neuronalen Netz vorhersagt und sie im akademischen ChemDraw-Stil (ACS-1996-Standard) mit Elektronenpfeilen zeichnet.
 
 ---
 
 ## Features
 
-- **ACS-konforme Vektor-Visualisierung**: Automatische Generierung hochauflösender SVG-Moleküldarstellungen aus ChemDraw-kompatiblen CDXML-Koordinaten.
-- **Elektronenverschiebungs-Pfeile**: Präzise, gekrümmte Pfeile (Curved Arrows) zur Darstellung des Elektronenflusses in den mechanistischen Reaktionsschritten.
-- **🛡️ Connected-Components Chemical Validator**: DFS-basierter Valenzprüfer, der formale Ladungs- und Massenbilanzen überwacht und Detektions-Komponenten trennt, um Doppelzählungen von Reagenzien zu verhindern.
-- **✏️ Interaktiver Molekül-Editor**: Integrierter JSME-Zeichenbereich unter dem Editor-Tab zum manuellen Modifizieren von Molekülen inklusive live Validierungsprüfung und CDXML-Download.
-- **📊 Simuliertes NMR-Spektrometer**: Interaktive $^1\text{H}$-NMR und $^{13}\text{C}$-NMR Peaks und Kurven (unter Verwendung von Plotly und Lorentzian-Verteilungsfunktionen) inklusive Kopplungssplittings und funktionellen Zuordnungen.
+- **MechAI – lernendes Mechanismusmodell**: Ein Graph-Netz sagt den Mechanismus Pfeil für Pfeil voraus („arrow pushing“). Bindungsordnungen und Formalladungen folgen exakt aus jedem Pfeil, die Zwischenstufen sind deshalb immer konsistent mit den gezeichneten Pfeilen.
+- **Beam-Search mit Chemie-Prüfung**: Mehrere Pfade werden parallel verfolgt. Chemisch unsinnige Zustände werden verworfen, und ein Mechanismus darf nur in einem valenzkorrekten Zustand enden. Alternative Produkte werden mit ihrem Anteil angezeigt.
+- **Regelbibliothek als Prüfer und Rückfallebene**: Die SMARTS-Regeln in `core/reactions.py` erzeugen Trainingsdaten, prüfen das vorhergesagte Produkt und springen ein, wenn das Modell keinen Mechanismus findet.
+- **ACS-konforme Darstellung**: RDKit im ACS-1996-Modus, gekrümmte Elektronenpfeile und freie Elektronenpaare als SVG-Overlay.
+- **🛡️ Chemical Validator** und **✏️ Molekül-Editor** (JSME) zum manuellen Prüfen von Strukturen.
+- **📊 NMR-Abschätzung** des Produkts (¹H und ¹³C).
+
+---
+
+## Wie MechAI funktioniert
+
+Ein Zustand ist der Graph aller Atome (H explizit, Aromaten kekulisiert). Ein Pfeil hat eine von zwei Formen:
+
+| Pfeil | Wirkung |
+|---|---|
+| freies Elektronenpaar an `s` → Atom `c` | Bindung s–c entsteht bzw. wird um eins erhöht; `s` +1, `c` −1 |
+| Bindung `a–b` → Atom `c` | a–b wird um eins schwächer; ist `c = b`, behält `b` das Paar (heterolytische Spaltung), sonst entsteht b–c; `a` +1, `c` −1 |
+
+Das Netz (`mechai/model.py`, reines PyTorch, ~0,9 M Parameter) bewertet in jedem Zustand alle möglichen Quellen (freie Paare, gerichtete Bindungen, STOP) und anschließend alle Ziele. Ein Elementarschritt endet, sobald der Zustand wieder valenzkorrekt ist.
+
+**Trainingsdaten**
+
+- [mech-USPTO-31k](https://figshare.com/articles/dataset/mech-USPTO-31k_reaction_dataset/24797220) (Chen et al., *Sci. Data* 2024, CC BY 4.0): ~31 000 Patentreaktionen mit Pfeilfolgen in 63 Mechanismusklassen. Übernommen werden nur Reaktionen, deren Nachspielen exakt das Datensatzprodukt ergibt (~97 %).
+- Synthetische Mechanismen: Die 11 Regeln der Regelbibliothek, angewendet auf automatisch erzeugte Substrate und in explizite Pfeile umgerechnet.
 
 ---
 
@@ -20,40 +37,57 @@ Die Anwendung läuft vollständig **RDKit-frei** unter Verwendung einer direkten
 
 ```text
 MechAInsm/
-├── app.py                  # Hauptdatei der Streamlit-Anwendung (UI & Layout)
+├── app.py                   # Streamlit-Oberfläche
+├── mechai/
+│   ├── state.py             # Zustand, Pfeil-Semantik, Valenzprüfung
+│   ├── data_uspto.py        # Einlesen von mech-USPTO-31k
+│   ├── data_rules.py        # Synthetische Mechanismen aus der Regelbibliothek
+│   ├── features.py          # Graph-Merkmale, Quell-/Zielkandidaten
+│   ├── model.py             # Graph-Netz (Message Passing + Pfeil-Köpfe)
+│   ├── training.py          # Datensatzaufbau, Verlustfunktion
+│   ├── predictor.py         # Beam-Search, Zerlegung in Elementarschritte
+│   └── present.py           # Schritttexte, Zeichnung, Regelabgleich
 ├── core/
-│   ├── cdxml_parser.py     # Parser & Serializer für CDXML und MOL V2000 Formate
-│   ├── vector_renderer.py  # ACS-konformer, RDKit-freier SVG-Vektor-Renderer
-│   ├── nmr_renderer.py     # Simuliert und plottet NMR-Kurven (Plotly)
-│   └── templates.py        # Baseline ACS-Koordinaten für Cyclohexan, Benzol, Norbornyl etc.
+│   ├── engine.py            # Regel-Engine (atomgemappte SMARTS)
+│   ├── reactions.py         # Regelbibliothek
+│   ├── electron_flow.py     # Atom-uids, Pfeil-Anker
+│   ├── draw.py / depict.py  # ACS-Zeichnung mit Elektronenpfeilen
+│   ├── cdxml_parser.py      # CDXML/MOL-Ein- und Ausgabe
+│   └── nmr_renderer.py      # NMR-Plots
 ├── models/
-│   ├── chem_ai.py          # Custom AI Prediction Engine & Self-Correction-Loops
-│   ├── validator.py        # Chemischer Massen-, Ladungs- und Valenz-Validator
-│   └── nmr_predictor.py    # NMR Peak-Schätzer (Literaturdaten & Gemini)
-└── requirements.txt        # Python-Paketabhängigkeiten (RDKit-frei)
+│   ├── mechai.pt            # trainiertes Modell
+│   ├── validator.py         # Valenz-/Ladungsprüfung
+│   └── nmr_predictor.py     # NMR-Abschätzung
+└── scripts/
+    ├── train_mechai.py      # Training
+    ├── eval_mechai.py       # Auswertung auf dem Testsplit
+    ├── test_mechai.py       # Tests
+    └── validate_rules.py    # Regressionstest der Regelbibliothek
 ```
 
 ---
 
 ## Installation & Ausführung
 
-### Voraussetzungen
-Stelle sicher, dass Python 3.9+ installiert ist.
-
-### 1. Repository klonen & Verzeichnis wechseln
-```bash
-git clone <repository-url>
-cd MechAInsm
-```
-
-### 2. Virtuelle Umgebung einrichten & Abhängigkeiten installieren
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-```
-
-### 3. Anwendung starten
-```bash
 .venv/bin/streamlit run app.py
 ```
-Die Anwendung öffnet sich daraufhin automatisch in deinem Standardbrowser unter `http://localhost:8501`.
+
+Die App läuft dann unter `http://localhost:8501`.
+
+### Modell neu trainieren
+
+```bash
+mkdir -p data/external
+curl -L -o data/external/mech-USPTO-31k.csv https://ndownloader.figshare.com/files/44708185
+.venv/bin/python scripts/train_mechai.py            # nutzt automatisch CUDA/MPS, sonst CPU
+.venv/bin/python scripts/eval_mechai.py --n 300
+.venv/bin/python scripts/test_mechai.py
+```
+
+- Auf der CPU dauert eine Epoche rund eine Stunde (8 Kerne). Mit GPU lohnen sich größere Batches und ein größeres Modell, z. B. `--device cuda --max-nodes 20000 --dim 160 --layers 6`. Für CUDA muss die passende PyTorch-Version installiert sein (siehe pytorch.org).
+- Die aufbereiteten Daten werden in `data/cache/examples.pkl` zwischengespeichert. Nach Änderungen an `mechai/data_*.py` diese Datei löschen.
+- Das Modell wird immer auf der CPU gespeichert und läuft in der App ohne GPU.
+- `train_mechai.py --limit 2000 --epochs 1` trainiert ein kleines Modell für einen Schnelltest.
