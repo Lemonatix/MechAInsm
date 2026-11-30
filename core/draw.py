@@ -19,7 +19,7 @@ import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from rdkit import Chem, rdBase
-from rdkit.Chem import rdMolTransforms
+from rdkit.Chem import rdAbbreviations, rdMolTransforms
 from rdkit.Chem.Draw import rdMolDraw2D
 from rdkit.Geometry import Point3D
 
@@ -34,7 +34,22 @@ Point = Tuple[float, float]
 DISPLAY_SCALE = 2.6
 
 #: Abstand zwischen nebeneinandergestellten Spezies, in Bindungslaengen
-FRAGMENT_GAP = 2.2
+#: (Platz fuer das "+" dazwischen)
+FRAGMENT_GAP = 3.0
+
+#: Eingekreiste Formalladungen wie in ChemDraw (Radius in Bindungslaengen)
+CHARGE_RADIUS = 0.21
+#: Gruppen, die als Abkuerzung gezeichnet werden, solange keines ihrer Atome
+#: an einem Pfeil beteiligt ist
+ABBREVIATIONS = rdAbbreviations.ParseAbbreviations(
+    "Ph *c1ccccc1\n"
+    "MgBr *[Mg]Br\n"
+    "MgCl *[Mg]Cl\n"
+    "MgI *[Mg]I\n"
+    "Ts *S(=O)(=O)c1ccc(C)cc1\n"
+    "Boc *C(=O)OC(C)(C)C\n"
+    "TMS *[Si](C)(C)C\n"
+    "OTs *OS(=O)(=O)c1ccc(C)cc1\n")
 
 #: Faktor auf die ACS-Schriftgroesse. 1.0 ist die Norm (10 pt auf 0.2 in
 #: Bindungslaenge); kleinere Werte machen mehrbuchstabige Gruppen wie "NH2"
@@ -113,6 +128,8 @@ def combine_species(species: Sequence[Chem.Mol],
 
 def _label_text(atom) -> str:
     """Naeherung der Beschriftung, die RDKit fuer dieses Atom zeichnet."""
+    if atom.HasProp("_displayLabel"):
+        return re.sub(r"<[^>]+>", "", atom.GetProp("_displayLabel"))
     symbol = atom.GetSymbol()
     if symbol == "C" and atom.GetFormalCharge() == 0 and atom.GetDegree() > 0:
         return ""
@@ -433,15 +450,135 @@ def _arrow_path(start: Point, end: Point, obstacles, unit: float,
 
 # ---------------------------------------------------------------- Rendern
 
+def abbreviate(mol: Chem.Mol, protected: Sequence[int] = ()) -> Chem.Mol:
+    """Fasst Standardgruppen (Ph, MgBr, ...) zusammen, wenn keines ihrer Atome
+    an einem Pfeil beteiligt ist."""
+    protected = set(protected)
+    with rdBase.BlockLogs():
+        try:
+            condensed = rdAbbreviations.CondenseMolAbbreviations(
+                Chem.Mol(mol), ABBREVIATIONS, maxCoverage=0.95)
+        except Exception:
+            return mol
+    before = {a.GetIntProp(UID_PROP) for a in mol.GetAtoms() if a.HasProp(UID_PROP)}
+    after = {a.GetIntProp(UID_PROP) for a in condensed.GetAtoms() if a.HasProp(UID_PROP)}
+    if (before - after) & protected:
+        return mol
+    return condensed
+
+
+def _charge_labels(mol: Chem.Mol) -> Dict[int, int]:
+    """Beschriftung geladener Atome ohne Ladungszeichen -- die Ladung wird als
+    eingekreistes Symbol separat gesetzt. Kohlenstoff mit Bindungspartnern
+    bleibt eine unbeschriftete Ecke (wie in ChemDraw)."""
+    charged: Dict[int, int] = {}
+    for atom in mol.GetAtoms():
+        charge = atom.GetFormalCharge()
+        if not charge or atom.HasProp("_displayLabel"):
+            continue
+        charged[atom.GetIdx()] = charge
+        symbol = atom.GetSymbol()
+        hs = atom.GetTotalNumHs()
+        if symbol == "C" and atom.GetDegree() > 0:
+            atom.SetProp("_displayLabel", "")
+            atom.SetProp("_displayLabelW", "")
+            continue
+        h = "" if not hs else "H" if hs == 1 else f"H<sub>{hs}</sub>"
+        atom.SetProp("_displayLabel", symbol + h)
+        atom.SetProp("_displayLabelW", h + symbol)
+    return charged
+
+
+def _charge_marks(mol: Chem.Mol, charged: Dict[int, int], coords_of, font_size: float,
+                  unit: float, colour: str, lone_pairs: Dict[int, List[Point]]) -> str:
+    radius = CHARGE_RADIUS * unit
+    marks: List[str] = []
+    for idx, charge in charged.items():
+        atom = mol.GetAtomWithIdx(idx)
+        centre = coords_of(idx)
+        text = _label_text(atom)
+        half_w, half_h = _label_half_extents(text, font_size) if text else (0.0, 0.0)
+        blocked = []
+        for neighbour in atom.GetNeighbors():
+            nx, ny = coords_of(neighbour.GetIdx())
+            blocked.append(math.atan2(ny - centre[1], nx - centre[0]))
+        for px, py in lone_pairs.get(idx, ()):
+            blocked.append(math.atan2(py - centre[1], px - centre[0]))
+        best, best_score = -math.pi / 4, -math.inf
+        for step in range(16):
+            angle = step * math.pi / 8.0
+            score = min((abs(_angle_gap(angle, b)) for b in blocked), default=math.pi)
+            # ChemDraw setzt Ladungen bevorzugt rechts oben
+            score -= 0.15 * abs(_angle_gap(angle, -math.pi / 4))
+            if score > best_score:
+                best, best_score = angle, score
+        direction = (math.cos(best), math.sin(best))
+        if text:
+            edge = _exit_label(centre, direction, half_w, half_h, radius * 0.6)
+        else:
+            edge = (centre[0] + direction[0] * radius * 1.2,
+                    centre[1] + direction[1] * radius * 1.2)
+        cx, cy = edge[0] + direction[0] * radius, edge[1] + direction[1] * radius
+        stroke = ARROW_WIDTH * unit * 0.8
+        arm = radius * 0.58
+        sign = (f'<line x1="{cx - arm:.2f}" y1="{cy:.2f}" x2="{cx + arm:.2f}" y2="{cy:.2f}" '
+                f'stroke="{colour}" stroke-width="{stroke:.2f}" />')
+        if charge > 0:
+            sign += (f'<line x1="{cx:.2f}" y1="{cy - arm:.2f}" x2="{cx:.2f}" '
+                     f'y2="{cy + arm:.2f}" stroke="{colour}" stroke-width="{stroke:.2f}" />')
+        marks.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{radius:.2f}" fill="none" '
+                     f'stroke="{colour}" stroke-width="{stroke:.2f}" />' + sign)
+    return "\n".join(marks)
+
+
+def _plus_signs(mol: Chem.Mol, coords_of, font_size: float, unit: float,
+                colour: str) -> str:
+    """Setzt "+" zwischen nebeneinanderstehende Spezies."""
+    with rdBase.BlockLogs():
+        fragments = Chem.GetMolFrags(mol)
+    if len(fragments) < 2:
+        return ""
+    boxes = []
+    for frag in fragments:
+        xs0, xs1, ys = [], [], []
+        for idx in frag:
+            x, y = coords_of(idx)
+            half_w, _ = _label_half_extents(_label_text(mol.GetAtomWithIdx(idx)), font_size)
+            xs0.append(x - half_w)
+            xs1.append(x + half_w)
+            ys.append(y)
+        boxes.append((min(xs0), max(xs1), sum(ys) / len(ys)))
+    boxes.sort()
+    size = font_size * 1.25
+    signs = []
+    for (l0, r0, y0), (l1, r1, y1) in zip(boxes, boxes[1:]):
+        if l1 - r0 < size:
+            continue
+        x = (r0 + l1) / 2.0
+        y = (y0 + y1) / 2.0
+        arm = size * 0.32
+        stroke = ARROW_WIDTH * unit * 0.9
+        signs.append(f'<line x1="{x - arm:.2f}" y1="{y:.2f}" x2="{x + arm:.2f}" y2="{y:.2f}" '
+                     f'stroke="{colour}" stroke-width="{stroke:.2f}" />'
+                     f'<line x1="{x:.2f}" y1="{y - arm:.2f}" x2="{x:.2f}" y2="{y + arm:.2f}" '
+                     f'stroke="{colour}" stroke-width="{stroke:.2f}" />')
+    return "\n".join(signs)
+
+
 def render(species: Sequence[Chem.Mol], arrows: Sequence[Arrow] = (),
            dark_mode: bool = True, reference: Optional[Chem.Mol] = None,
            scale: float = DISPLAY_SCALE, show_lone_pairs: bool = True,
-           label_scale: float = LABEL_SCALE) -> Tuple[str, Chem.Mol]:
+           label_scale: float = LABEL_SCALE, circled_charges: bool = True,
+           plus_signs: bool = True, abbreviations: bool = True) -> Tuple[str, Chem.Mol]:
     """Liefert das SVG des Zustands und das verwendete Layout.
 
     Das Layout wird zurueckgegeben, damit der naechste Schritt sich daran
     ausrichten kann.
     """
+    if abbreviations:
+        protected = {uid for arrow in arrows
+                     for uid in arrow.source.uids + arrow.target.uids}
+        species = [abbreviate(m, protected) for m in species]
     combined = combine_species(species, reference=reference)
     if combined is None or not combined.GetNumAtoms():
         return ('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>',
@@ -449,6 +586,7 @@ def render(species: Sequence[Chem.Mol], arrows: Sequence[Arrow] = (),
 
     with rdBase.BlockLogs():
         drawable = rdMolDraw2D.PrepareMolForDrawing(combined, kekulize=True)
+    charged = _charge_labels(drawable) if circled_charges else {}
 
     drawer = rdMolDraw2D.MolDraw2DSVG(-1, -1)
     options = drawer.drawOptions()
@@ -481,11 +619,17 @@ def render(species: Sequence[Chem.Mol], arrows: Sequence[Arrow] = (),
     if show_lone_pairs:
         layers.append(_lone_pair_marks(drawable, lone_pairs, coords_of, unit,
                                        structure_colour))
+    if charged:
+        layers.append(_charge_marks(drawable, charged, coords_of, font_size, unit,
+                                    structure_colour, lone_pairs))
+    if plus_signs:
+        layers.append(_plus_signs(drawable, coords_of, font_size, unit, structure_colour))
     layers.append(_arrow_overlay(drawable, arrows, coords_of, font_size, unit,
                                  dark_mode, lone_pairs))
     overlay = "\n".join(layer for layer in layers if layer)
     if overlay:
         svg = svg.replace("</svg>", overlay + "\n</svg>")
+        svg = _fit_viewbox(svg, overlay, margin=0.25 * unit)
 
     return _scaled(svg, scale), combined
 
@@ -629,6 +773,34 @@ def _arrow_overlay(mol: Chem.Mol, arrows: Sequence[Arrow], coords_of,
               f'orient="auto"><polygon points="0 0, {head:.2f} {width / 2:.2f}, '
               f'0 {width:.2f}" fill="{colour}" /></marker></defs>')
     return marker + "\n" + "\n".join(paths)
+
+
+def _fit_viewbox(svg: str, overlay: str, margin: float) -> str:
+    """Vergroessert die viewBox, damit Pfeilboegen und Ladungskreise, die
+    ueber die Struktur hinausragen, nicht abgeschnitten werden."""
+    box = re.search(r"viewBox='([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+)'", svg)
+    size = re.search(r"width='([\d.]+)px'\s+height='([\d.]+)px'", svg)
+    if not box or not size:
+        return svg
+    x0, y0, w, h = (float(v) for v in box.groups())
+    xs, ys = [x0, x0 + w], [y0, y0 + h]
+    for d in re.findall(r'd="([^"]+)"', overlay):
+        numbers = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", d)]
+        xs += numbers[0::2]
+        ys += numbers[1::2]
+    for cx, cy, r in re.findall(r'cx="([-\d.]+)" cy="([-\d.]+)" r="([\d.]+)"', overlay):
+        xs += [float(cx) - float(r), float(cx) + float(r)]
+        ys += [float(cy) - float(r), float(cy) + float(r)]
+    nx0, ny0 = min(xs) - margin, min(ys) - margin
+    nx1, ny1 = max(xs) + margin, max(ys) + margin
+    if nx0 >= x0 and ny0 >= y0 and nx1 <= x0 + w and ny1 <= y0 + h:
+        return svg
+    nx0, ny0 = min(nx0, x0), min(ny0, y0)
+    nx1, ny1 = max(nx1, x0 + w), max(ny1, y0 + h)
+    svg = svg.replace(box.group(0),
+                      f"viewBox='{nx0:.1f} {ny0:.1f} {nx1 - nx0:.1f} {ny1 - ny0:.1f}'", 1)
+    return svg.replace(size.group(0),
+                       f"width='{nx1 - nx0:.1f}px' height='{ny1 - ny0:.1f}px'", 1)
 
 
 def _scaled(svg: str, scale: float) -> str:
