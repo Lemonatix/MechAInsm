@@ -28,7 +28,7 @@ import torch
 from mechai.features import (HOMOLYSIS, SINGLE_ATOM, STOP, History, decode_move,
                              featurize, source_atoms, target_features)
 from mechai.model import collate, load, segment_log_softmax, source_positions
-from mechai.state import MechState, Move, MoveError, canonical_smiles
+from mechai.state import OUTER, MechState, Move, MoveError, canonical_smiles
 
 DEFAULT_MODEL = os.environ.get("MECHAI_MODEL") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              "models", "mechai.pt")
@@ -60,7 +60,8 @@ def _state_key(state: MechState) -> Tuple:
 
 
 def _plausible(state: MechState) -> bool:
-    if any(abs(c) > 2 for c in state.charges.values()):
+    # Metallionen (Ce4+, ...) duerfen hoeher geladen sein
+    if any(abs(c) > 2 for u, c in state.charges.items() if state.symbols[u] in OUTER):
         return False
     if len(state.bad_atoms()) > 3 or len(state.radicals()) > 4:
         return False
@@ -107,9 +108,10 @@ class MechAI:
     # ----------------------------------------------------------- Suche
 
     @torch.no_grad()
-    def search(self, start: MechState, beam_width: int = 8, max_moves: int = 24,
+    def search(self, start: MechState, beam_width: int = 8, max_moves: int = 40,
                top_sources: int = 6, top_targets: int = 3) -> List[Pathway]:
         beams = [_Beam(0.0, start, History(), [], [start])]
+        start_key = _state_key(start)
         finished: List[Pathway] = []
 
         for _ in range(max_moves + 1):
@@ -134,34 +136,38 @@ class MechAI:
                         continue
                     kind = graph.source_kind(src)
                     if kind == STOP:
-                        finished.append(Pathway(beam.moves, beam.states, beam.logp + lp_src))
+                        # Ohne Nettoreaktion (Endzustand = Start) ist es kein Mechanismus
+                        if beam.moves and _state_key(beam.state) != start_key:
+                            finished.append(Pathway(beam.moves, beam.states, beam.logp + lp_src))
                         continue
+                    dist, ordr, mask = target_features(graph, src)
+                    origin, pivot = source_atoms(graph, src)
+                    hs = h[node_off: node_off + n]
                     if kind == HOMOLYSIS:
-                        options = [(0.0, -1)]
+                        edge = src - 2 * n - m
+                        tl = self.model.bond_single_target_logits(
+                            hs, e[edge_off + edge], origin, pivot,
+                            torch.from_numpy(dist), torch.from_numpy(ordr))
+                    elif kind == SINGLE_ATOM:
+                        tl = self.model.single_target_logits(
+                            hs, e[edge_off: edge_off + m],
+                            torch.from_numpy(graph.edge_index.astype(np.int64)), origin,
+                            torch.from_numpy(dist), torch.from_numpy(ordr))
                     else:
-                        dist, ordr, mask = target_features(graph, src)
-                        origin, pivot = source_atoms(graph, src)
-                        hs = h[node_off: node_off + n]
-                        if kind == SINGLE_ATOM:
-                            tl = self.model.single_target_logits(
-                                hs, e[edge_off: edge_off + m],
-                                torch.from_numpy(graph.edge_index.astype(np.int64)), origin,
-                                torch.from_numpy(dist), torch.from_numpy(ordr))
-                        else:
-                            is_bond = torch.tensor([src >= n])
-                            edge_idx = torch.tensor([edge_off + (src - n) if src >= n else -1])
-                            tl = self.model.target_logits(
-                                hs, e, None, is_bond, torch.tensor([origin]),
-                                torch.tensor([pivot]), edge_idx,
-                                torch.zeros(n, dtype=torch.long),
-                                torch.from_numpy(dist), torch.from_numpy(ordr))
-                        if not mask.any():
-                            continue
-                        tl = tl.masked_fill(~torch.from_numpy(mask), -1e9)
-                        tlp = torch.log_softmax(tl, -1)
-                        kt = min(top_targets, int(mask.sum()))
-                        tv, ti = tlp.topk(kt)
-                        options = list(zip(tv.tolist(), ti.tolist()))
+                        is_bond = torch.tensor([src >= n])
+                        edge_idx = torch.tensor([edge_off + (src - n) if src >= n else -1])
+                        tl = self.model.target_logits(
+                            hs, e, None, is_bond, torch.tensor([origin]),
+                            torch.tensor([pivot]), edge_idx,
+                            torch.zeros(n, dtype=torch.long),
+                            torch.from_numpy(dist), torch.from_numpy(ordr))
+                    if not mask.any():
+                        continue
+                    tl = tl.masked_fill(~torch.from_numpy(mask), -1e9)
+                    tlp = torch.log_softmax(tl, -1)
+                    kt = min(top_targets, int(mask.sum()))
+                    tv, ti = tlp.topk(kt)
+                    options = list(zip(tv.tolist(), ti.tolist()))
                     for lp_t, tgt in options:
                         move = decode_move(graph, src, tgt)
                         try:
@@ -169,6 +175,10 @@ class MechAI:
                         except MoveError:
                             continue
                         if not _plausible(new_state):
+                            continue
+                        # Kein Zurueck zu einem schon durchlaufenen Zustand (Leerlauf-Zyklen)
+                        if any(_state_key(new_state) == _state_key(prev)
+                               for prev in beam.states[:-1]):
                             continue
                         candidates.append(_Beam(beam.logp + lp_src + lp_t, new_state,
                                                 beam.history.after(move),
