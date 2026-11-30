@@ -23,6 +23,9 @@ Radikalmechanismen (Einelektronen- bzw. Fischhaken-Pfeile) kommen mit vier
 weiteren Arten (``Move.kind``) hinzu:
 
 - ``set``      Einelektronenuebertragung s -> c. Ladung: ``s`` +1, ``c`` -1.
+               Mit ``source_bond=(a, b)`` stammt das Elektron aus der Bindung
+               a-b (z.B. Oxidation eines Aromaten): die Bindung wird um eins
+               schwaecher, ``a`` +1 (Kation), ``b`` behaelt ein Elektron.
 - ``homolysis`` Bindung a-b bricht, jedes Atom behaelt ein Elektron.
 - ``combine``  zwei Radikale s und c bilden eine Bindung.
 - ``radical_attack`` Radikal s greift Atom b einer Bindung b-c an: s-b
@@ -54,7 +57,7 @@ _BOND_TYPES = {1: Chem.BondType.SINGLE, 2: Chem.BondType.DOUBLE,
 _VALENCE: Dict[str, Dict[int, Set[int]]] = {
     "H": {0: {1}, 1: {0}, -1: {0}},
     "B": {0: {3}, -1: {4}},
-    "C": {0: {4}, 1: {3}, -1: {3}},
+    "C": {0: {4, 2}, 1: {3}, -1: {3}},   # 2 = Singulett-Carben (:CCl2)
     "N": {0: {3}, 1: {4}, -1: {2}},
     "O": {0: {2}, 1: {3}, -1: {1}},
     "F": {0: {1}, -1: {0}},
@@ -129,12 +132,27 @@ class MechState:
     bonds: Dict[BondKey, int]
     #: Atom-Mapping-Nummern aus einem Datensatz (nur fuer Auswertung)
     mapno: Dict[int, int] = field(default_factory=dict)
+    #: Tetraedrische Stereozentren: uid -> (Haendigkeit, Nachbar-uids aufsteigend).
+    #: Haendigkeit +1 = gegen den Uhrzeigersinn (RDKit CHI_TETRAHEDRAL_CCW) fuer
+    #: die Nachbarn in aufsteigender uid-Reihenfolge. Gilt nur, solange das Atom
+    #: genau diese Nachbarn hat -- aendern sie sich, ist die Angabe hinfaellig.
+    stereo: Dict[int, Tuple[int, Tuple[int, ...]]] = field(default_factory=dict)
+    #: Doppelbindungen mit E/Z: (a, b) -> (Referenz an a, Referenz an b, "trans"|"cis")
+    double_bond_stereo: Dict[BondKey, Tuple[int, int, str]] = field(default_factory=dict)
 
     # ------------------------------------------------------------ Aufbau
 
     def copy(self) -> "MechState":
         return MechState(dict(self.symbols), dict(self.charges), dict(self.bonds),
-                         self.mapno)
+                         self.mapno, dict(self.stereo), dict(self.double_bond_stereo))
+
+    def stereo_valid(self, uid: int) -> Optional[int]:
+        """Haendigkeit des Zentrums, falls die Angabe zu den aktuellen Nachbarn passt."""
+        entry = self.stereo.get(uid)
+        if entry is None:
+            return None
+        parity, nbrs = entry
+        return parity if tuple(sorted(self.neighbors(uid))) == nbrs else None
 
     @classmethod
     def from_mol(cls, mol: Chem.Mol, start_uid: int = 0,
@@ -163,7 +181,14 @@ class MechState:
                 raise MoveError(f"Bindungstyp nicht unterstuetzt: {bond.GetBondType()}")
             bonds[bond_key(index_uid[bond.GetBeginAtomIdx()],
                            index_uid[bond.GetEndAtomIdx()])] = order
-        return cls(symbols, charges, bonds, mapno)
+        stereo = {}
+        for atom in work.GetAtoms():
+            parity = read_parity(atom, index_uid)
+            if parity is not None:
+                uid = index_uid[atom.GetIdx()]
+                stereo[uid] = (parity, tuple(sorted(index_uid[n.GetIdx()]
+                                                    for n in atom.GetNeighbors())))
+        return cls(symbols, charges, bonds, mapno, stereo)
 
     @classmethod
     def from_smiles(cls, *smiles: str) -> "MechState":
@@ -320,7 +345,15 @@ class MechState:
                 + tuple(move.target_bond or ()):
             if uid is not None and uid not in new.symbols:
                 raise MoveError(f"Atom {uid} existiert nicht")
-        if move.kind == "set":
+        if move.kind == "set" and move.source_bond is not None:
+            a, b = move.source_bond
+            c = move.target
+            if c in (a, b):
+                raise MoveError("Ungueltiges Ziel")
+            new._bond_change(a, b, -1)
+            new.charges[a] += 1
+            new.charges[c] -= 1
+        elif move.kind == "set":
             s, c = move.source_atom, move.target
             if s is None or s == c:
                 raise MoveError("Ungueltige Quelle")
@@ -364,7 +397,9 @@ class MechState:
                     continue
                 nbrs = self.neighbors(uid)
                 if len(nbrs) == 1 and self.symbols[nbrs[0]] != "H" \
-                        and self.order(uid, nbrs[0]) == 1 and self.charges[uid] == 0:
+                        and self.order(uid, nbrs[0]) == 1 and self.charges[uid] == 0 \
+                        and self.stereo_valid(nbrs[0]) is None:
+                    # H an Stereozentren bleibt stehen (wie in ChemDraw)
                     drop.add(uid)
 
         rw = Chem.RWMol()
@@ -391,6 +426,18 @@ class MechState:
             if a in drop or b in drop:
                 continue
             rw.AddBond(index[a], index[b], _BOND_TYPES[order])
+        uid_of_index = {i: u for u, i in index.items()}
+        for uid, idx in index.items():
+            parity = self.stereo_valid(uid)
+            if parity is not None:
+                write_parity(rw.GetAtomWithIdx(idx), parity, uid_of_index)
+        for (a, b), (ra, rb, kind) in self.double_bond_stereo.items():
+            if self.bonds.get((a, b)) != 2 or not all(u in index for u in (a, b, ra, rb)):
+                continue
+            bond = rw.GetBondBetweenAtoms(index[a], index[b])
+            bond.SetStereoAtoms(index[ra], index[rb])
+            bond.SetStereo(Chem.BondStereo.STEREOTRANS if kind == "trans"
+                           else Chem.BondStereo.STEREOCIS)
         mol = rw.GetMol()
         if sanitize:
             with rdBase.BlockLogs():
@@ -444,10 +491,55 @@ class MechState:
         return MechState({u: self.symbols[u] for u in uids},
                          {u: self.charges[u] for u in uids},
                          {k: o for k, o in self.bonds.items() if k[0] in uids and k[1] in uids},
-                         {u: m for u, m in self.mapno.items() if u in uids})
+                         {u: m for u, m in self.mapno.items() if u in uids},
+                         {u: st for u, st in self.stereo.items() if u in uids},
+                         {k: v for k, v in self.double_bond_stereo.items()
+                          if k[0] in uids and k[1] in uids})
 
     def subset_smiles(self, uids: Set[int]) -> str:
         return self.subset(uids).smiles()
+
+    def stereo_smiles(self, uids: Optional[Set[int]] = None) -> str:
+        """SMILES mit Stereochemie (Stereozentren mit gueltiger Angabe)."""
+        sub = self if uids is None else self.subset(uids)
+        mol = sub.to_mol(keep=())
+        with rdBase.BlockLogs():
+            try:
+                mol = Chem.RemoveHs(mol)
+                Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+                return Chem.MolToSmiles(mol)
+            except Exception:
+                return Chem.MolToSmiles(mol)
+
+
+# ------------------------------------------------------------------ Stereo
+
+def permutation_sign(seq: Sequence[int]) -> int:
+    """+1 fuer eine gerade, -1 fuer eine ungerade Permutation (gegen sortiert)."""
+    inversions = sum(1 for i in range(len(seq)) for j in range(i + 1, len(seq))
+                     if seq[i] > seq[j])
+    return -1 if inversions % 2 else 1
+
+
+def read_parity(atom, uid_of_index: Dict[int, int]) -> Optional[int]:
+    """Haendigkeit (relativ zu aufsteigenden Nachbar-uids) aus dem RDKit-Tag."""
+    tag = atom.GetChiralTag()
+    if tag not in (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW):
+        return None
+    if atom.GetDegree() != 4:
+        return None
+    order = [uid_of_index[b.GetOtherAtomIdx(atom.GetIdx())] for b in atom.GetBonds()]
+    base = 1 if tag == Chem.ChiralType.CHI_TETRAHEDRAL_CCW else -1
+    return base * permutation_sign(order)
+
+
+def write_parity(atom, parity: int, uid_of_index: Dict[int, int]) -> None:
+    order = [uid_of_index[b.GetOtherAtomIdx(atom.GetIdx())] for b in atom.GetBonds()]
+    if len(order) != 4:
+        return
+    base = parity * permutation_sign(order)
+    atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW if base > 0
+                      else Chem.ChiralType.CHI_TETRAHEDRAL_CW)
 
 
 def canonical_smiles(smiles: str, neutral: bool = False) -> Optional[str]:
