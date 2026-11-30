@@ -36,6 +36,34 @@ Das Netz (`mechai/model.py`, reines PyTorch, ~0,9 M Parameter) bewertet in jedem
 
 ---
 
+## Stereochemie
+
+Das Netz sagt die Pfeile vorher; die räumliche Folge jedes Elementarschritts bestimmt `mechai/stereo.py` nach festen Regeln:
+
+- **Retention** an Zentren, deren Nachbarn unverändert bleiben
+- **Inversion** bei SN2 (Bindung bildet sich und bricht im selben Schritt)
+- **Verlust** an trigonalen Zwischenstufen (Carbokation, Carbonyl)
+- **Angriff an einem trigonalen Zentrum**: enantiotope Seiten → Racemat 50 : 50; diastereotope Seiten → Anteil nach der sterischen Abschirmung beider Seiten in einer 3D-Struktur (RDKit ETKDG). Kalibriert an Campher + LiAlH₄ (P8): 91 % Isoborneol, Praktikum 89 %.
+- **E/Z**: neu gebildete, nicht ringständige C=C-Bindungen werden E-konfiguriert.
+
+Starre, verbrückte Bicyclen ohne Stereoangabe in der Eingabe erhalten ihre relative Konfiguration aus der 3D-Struktur. Die App zeichnet Keile und listet die Stereoisomere mit Anteilen.
+
+---
+
+## OC-Praktikum (P1–P14)
+
+`mechai/oclab.py` enthält die Mechanismen aus dem OC-Praktikum (Repository OC-lab, `drawings/P*_M.pdf`) Pfeil für Pfeil: Friedel-Crafts-Acylierung, Dichlorcarben, Phosphoniumsalz, Oxim, Beckmann-Umlagerung, E1 mit Iod, CAN-Oxidation, LiAlH₄-Reduktion, Haloform-Reaktion, Grignard-Reaktion, Cu-vermittelte Lactonisierung, Maleimid und Fischer-Veresterung (P11 hat keinen Mechanismus).
+
+Zu jedem Praktikum gibt es Varianten mit anderen Substraten. Sie gehen ins Training, die Originale nicht. Ob MechAI die Originale aus Edukt, Reagenz und Zusätzen reproduziert, misst:
+
+```bash
+.venv/bin/python scripts/eval_oclab.py
+```
+
+Abweichungen von den Zeichnungen: δ+/δ− als Formalladungen eines Lewis-Addukts, konzertierte Schritte als Folge einzelner Pfeile, P10 über einen Vierring statt des dimeren Übergangszustands.
+
+---
+
 ## Projektstruktur
 
 ```text
@@ -46,6 +74,8 @@ MechAInsm/
 │   ├── data_uspto.py        # Einlesen von mech-USPTO-31k
 │   ├── data_rules.py        # Synthetische Mechanismen aus der Regelbibliothek
 │   ├── data_radicals.py     # Synthetische Radikalmechanismen
+│   ├── oclab.py             # Referenz-Mechanismen OC-Praktikum P1–P14
+│   ├── stereo.py            # Stereochemie je Elementarschritt
 │   ├── features.py          # Graph-Merkmale, Quell-/Zielkandidaten
 │   ├── model.py             # Graph-Netz (Message Passing + Pfeil-Köpfe)
 │   ├── training.py          # Datensatzaufbau, Verlustfunktion
@@ -65,6 +95,7 @@ MechAInsm/
 └── scripts/
     ├── train_mechai.py      # Training
     ├── eval_mechai.py       # Auswertung auf dem Testsplit
+    ├── eval_oclab.py        # Benchmark OC-Praktikum
     ├── test_mechai.py       # Tests
     └── validate_rules.py    # Regressionstest der Regelbibliothek
 ```
