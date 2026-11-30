@@ -44,6 +44,25 @@ def test_sn2_by_hand():
     check("SN2: Produkte Ethanol + Bromid", frags == ["CCO", "[Br-]"], frags)
 
 
+def test_radical_moves():
+    # Br2 -> 2 Br•  (Homolyse), dann Kombination zurueck
+    state = MechState.from_smiles("BrBr")
+    a, b = sorted(u for u, s in state.symbols.items() if s == "Br")
+    split = state.apply(Move(target=b, source_bond=(a, b), kind="homolysis"))
+    check("Homolyse: zwei Radikale, gueltig", split.radicals() == [a, b] and split.is_valid())
+    check("Homolyse: nicht geschlossenschalig", not split.is_closed_shell())
+    back = split.apply(Move(target=b, source_atom=a, kind="combine"))
+    check("Kombination: wieder Br2", back.is_closed_shell() and back.order(a, b) == 1)
+    # Grignard-Bildung als Pfeilfolge
+    from mechai.data_radicals import grignard
+    example = grignard("CCCCBr")
+    final = example.state
+    for move in example.moves:
+        final = final.apply(move)
+    check("Grignard-Bildung: Produkt BuMgBr",
+          canonical_smiles(final.smiles()) == canonical_smiles("CCCC[Mg]Br"), final.smiles())
+
+
 def test_dataset_row():
     reaction = ("[CH3:1][CH2:2][Br:3].[OH-:4]>>[CH3:1][CH2:2][OH:4]")
     _, moves, final = parse_row(reaction, "[(4, 2), ([2, 3], 3)]")
@@ -77,6 +96,8 @@ def test_model_predictions():
         ("CC(=O)Cl", "CCN"): "CCNC(C)=O",
         ("CC(C)(C)Br", "O"): "CC(C)(C)O",
         ("CCCBr", "C[O-]"): "CCCOC",
+        ("CCCCBr", "[Mg]"): "CCCC[Mg]Br",
+        ("CC(C)C", "BrBr"): "CC(C)(C)Br",
     }
     for (educt, reagent), product in expected.items():
         out = predict(educt, reagent)
@@ -86,7 +107,7 @@ def test_model_predictions():
 
 
 if __name__ == "__main__":
-    for test in (test_sn2_by_hand, test_dataset_row, test_rules_roundtrip, test_model_predictions):
+    for test in (test_sn2_by_hand, test_radical_moves, test_dataset_row, test_rules_roundtrip, test_model_predictions):
         print(test.__name__)
         test()
     print(f"\n{len(failures)} Fehler" if failures else "\nAlle Tests bestanden")
