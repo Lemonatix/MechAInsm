@@ -44,6 +44,8 @@ _CLASS_NAMES.update({
     "SNAr(ortho)": "SNAr (ortho-aktiviert)", "SNAr(para)": "SNAr (para-aktiviert)",
     "O_demethylation": "O-Demethylierung",
     "Friedel_Crafts_acylation": "Friedel-Crafts-Acylierung",
+    "grignard_bildung": "Grignard-Bildung (Einelektronenübertragung)",
+    "radikalische_halogenierung": "Radikalische Halogenierung",
 })
 
 
@@ -57,8 +59,30 @@ def _name(state: MechState, uid: int) -> str:
     return f"{state.symbols[uid]}-Atom"
 
 
+def _describe_radical(state: MechState, move: Move) -> Tuple[str, str]:
+    if move.kind == "set":
+        return "set", (f"Einelektronenübertragung: Das {_name(state, move.source_atom)} gibt "
+                       f"ein Elektron an das {_name(state, move.target)} ab.")
+    if move.kind == "homolysis":
+        a, b = move.source_bond
+        return "homolysis", (f"Die {state.symbols[a]}–{state.symbols[b]}-Bindung bricht "
+                             f"homolytisch; jedes Atom behält ein Elektron (Radikale).")
+    if move.kind == "combine":
+        return "combine", (f"Die Radikale am {_name(state, move.source_atom)} und am "
+                           f"{_name(state, move.target)} vereinigen sich zu einer Bindung.")
+    b, c = move.target_bond
+    if state.symbols[b] == "H":
+        return "abstraction", (f"Das Radikal am {_name(state, move.source_atom)} abstrahiert "
+                               f"ein H-Atom vom {_name(state, c)}; dort entsteht ein Radikal.")
+    return "radical_add", (f"Das Radikal am {_name(state, move.source_atom)} greift das "
+                           f"{_name(state, b)} an; das ungepaarte Elektron wandert zum "
+                           f"{_name(state, c)}.")
+
+
 def _describe_move(state: MechState, move: Move) -> Tuple[str, str]:
     """(Kategorie, Satz) fuer einen Pfeil im Zustand vor dem Pfeil."""
+    if move.kind != "pair":
+        return _describe_radical(state, move)
     c = move.target
     if move.source_bond is None:
         s = move.source_atom
@@ -97,6 +121,12 @@ def _describe_move(state: MechState, move: Move) -> Tuple[str, str]:
 
 
 _TITLES = [
+    ({"set"}, "Einelektronenübertragung (SET)"),
+    ({"homolysis", "combine"}, "Fragmentierung und Radikalkombination"),
+    ({"homolysis"}, "Homolyse (Radikalbildung)"),
+    ({"abstraction"}, "H-Abstraktion"),
+    ({"radical_add"}, "Radikalische Addition"),
+    ({"combine"}, "Radikalkombination"),
     ({"proton"}, "Protonenübertragung"),
     ({"hydride"}, "Hydridübertragung"),
     ({"attack", "leave"}, "Nucleophile Substitution"),
@@ -142,7 +172,27 @@ def arrows_for(state: MechState, moves: Sequence[Move]) -> List[Arrow]:
     arrows = []
     for move in moves:
         c = move.target
-        if move.source_bond is None:
+        if move.kind == "set":
+            arrows.append(Arrow(Anchor((move.source_atom,)), Anchor((c,)), "attack", half=True))
+        elif move.kind == "homolysis":
+            a, b = move.source_bond
+            bond = Anchor(tuple(sorted((a, b))))
+            arrows.append(Arrow(bond, Anchor((a,)), "break", half=True))
+            arrows.append(Arrow(bond, Anchor((b,)), "break", half=True))
+        elif move.kind == "combine":
+            s = move.source_atom
+            mid = Anchor(tuple(sorted((s, c))))
+            arrows.append(Arrow(Anchor((s,)), mid, "attack", half=True))
+            arrows.append(Arrow(Anchor((c,)), mid, "attack", half=True))
+        elif move.kind == "radical_attack":
+            s = move.source_atom
+            b, other = move.target_bond
+            new_bond = Anchor(tuple(sorted((s, b))))
+            old_bond = Anchor(tuple(sorted((b, other))))
+            arrows.append(Arrow(Anchor((s,)), new_bond, "attack", half=True))
+            arrows.append(Arrow(old_bond, new_bond, "attack", half=True))
+            arrows.append(Arrow(old_bond, Anchor((other,)), "break", half=True))
+        elif move.source_bond is None:
             s = move.source_atom
             target = Anchor(tuple(sorted((s, c)))) if state.order(s, c) else Anchor((c,))
             arrows.append(Arrow(Anchor((s,)), target, "attack"))
@@ -164,6 +214,8 @@ def _involved(moves: Sequence[Move]) -> Set[int]:
             out.add(move.source_atom)
         if move.source_bond is not None:
             out.update(move.source_bond)
+        if move.target_bond is not None:
+            out.update(move.target_bond)
     return out
 
 
@@ -378,6 +430,9 @@ def predict(edukt: str, reagenz: str, dark_mode: bool = True,
     product = neutral_smiles(product_raw)
     workup = product if canonical_smiles(product_raw) != canonical_smiles(product) else None
     conditions = ""
+    from mechai.data_radicals import CONDITIONS as RADICAL_CONDITIONS
+    if classes and classes[0][0] in RADICAL_CONDITIONS and any(m.is_radical for m in best.moves):
+        conditions = RADICAL_CONDITIONS[classes[0][0]]
     if rule is not None:
         conditions = display_text(", ".join(part.strip()
                                             for part in rule.conditions.split(",")[:2]))
