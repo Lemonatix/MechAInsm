@@ -40,6 +40,8 @@ class Arrow:
     target: Anchor
     kind: str          # "attack" | "break"
     color: str = "#ef4444"
+    #: Einelektronen-Pfeil (Fischhaken, halbe Spitze)
+    half: bool = False
 
 
 def assign_uids(species: Sequence[Chem.Mol], start: int = 0) -> int:
