@@ -18,6 +18,21 @@ Ein Pfeil (``Move``) hat genau zwei Formen:
 
 Mehr braucht polares "arrow pushing" nicht; beide Formen decken auch die
 Notation des mech-USPTO-31k-Datensatzes vollstaendig ab.
+
+Radikalmechanismen (Einelektronen- bzw. Fischhaken-Pfeile) kommen mit vier
+weiteren Arten (``Move.kind``) hinzu:
+
+- ``set``      Einelektronenuebertragung s -> c. Ladung: ``s`` +1, ``c`` -1.
+- ``homolysis`` Bindung a-b bricht, jedes Atom behaelt ein Elektron.
+- ``combine``  zwei Radikale s und c bilden eine Bindung.
+- ``radical_attack`` Radikal s greift Atom b einer Bindung b-c an: s-b
+  entsteht, b-c wird um eins schwaecher, ``c`` wird Radikal
+  (H-Abstraktion, Addition an C=C).
+
+Radikale werden nicht gespeichert, sondern folgen aus der Elektronenbilanz:
+nichtbindende Elektronen = Valenzelektronen - Ladung - Bindungsordnungen;
+eine ungerade Zahl bedeutet ein ungepaartes Elektron. Polare Pfeile aendern
+diese Paritaet nie, nur die Radikal-Pfeile.
 """
 
 from __future__ import annotations
@@ -49,14 +64,25 @@ _VALENCE: Dict[str, Dict[int, Set[int]]] = {
     "Cl": {0: {1, 3, 5, 7}, 1: {2}, -1: {0}},
     "Br": {0: {1, 3, 5}, 1: {2}, -1: {0}},
     "I": {0: {1, 3, 5}, 1: {2}, -1: {0}},
-    "Li": {0: {1}, 1: {0}},
-    "Na": {0: {1}, 1: {0}},
-    "K": {0: {1}, 1: {0}},
-    "Cs": {0: {1}, 1: {0}},
-    "Mg": {0: {2}, 1: {1}, 2: {0}},
+    "Li": {0: {0, 1}, 1: {0}},
+    "Na": {0: {0, 1}, 1: {0}},
+    "K": {0: {0, 1}, 1: {0}},
+    "Cs": {0: {0, 1}, 1: {0}},
+    "Mg": {0: {0, 2}, 1: {1}, 2: {0}},
     "Al": {0: {3}, -1: {4}},
-    "Zn": {0: {2}, 1: {1}, 2: {0}},
+    "Zn": {0: {0, 2}, 1: {1}, 2: {0}},
 }
+
+#: Valenzelektronen (fuer die Elektronenbilanz und Radikale)
+OUTER = {"H": 1, "B": 3, "C": 4, "N": 5, "O": 6, "F": 7, "Si": 4, "P": 5, "S": 6,
+         "Cl": 7, "Br": 7, "I": 7, "Se": 6, "Li": 1, "Na": 1, "K": 1, "Cs": 1,
+         "Mg": 2, "Al": 3, "Zn": 2}
+
+#: Halogene duerfen als Radikalanion einer intakten Bindung auftreten
+#: (R-X  + e-  ->  [R-X]•-, Zwischenstufe der Grignard-Bildung)
+_RADICAL_ANION_OK = {"F", "Cl", "Br", "I"}
+
+MOVE_KINDS = ("pair", "set", "homolysis", "combine", "radical_attack")
 
 
 class MoveError(ValueError):
@@ -69,20 +95,31 @@ def bond_key(a: int, b: int) -> BondKey:
 
 @dataclass(frozen=True)
 class Move:
-    """Ein Elektronenpfeil. Genau eines von ``source_atom``/``source_bond``."""
+    """Ein Elektronenpfeil (oder ein Satz Fischhaken-Pfeile, siehe Modul-Doku).
+    Genau eines von ``source_atom``/``source_bond``."""
     target: int
     source_atom: Optional[int] = None
     source_bond: Optional[Tuple[int, int]] = None   # gerichtet: (a, b), Elektronen wandern zu b
+    kind: str = "pair"
+    #: nur bei ``radical_attack``: angegriffene Bindung (b, c), b = target
+    target_bond: Optional[Tuple[int, int]] = None
 
     @property
     def is_bond_source(self) -> bool:
         return self.source_bond is not None
 
+    @property
+    def is_radical(self) -> bool:
+        return self.kind != "pair"
+
     def describe(self) -> str:
+        prefix = "" if self.kind == "pair" else f"{self.kind}: "
+        if self.kind == "radical_attack":
+            return f"{prefix}{self.source_atom} -> {self.target_bond}"
         if self.source_bond is None:
-            return f"{self.source_atom} -> {self.target}"
+            return f"{prefix}{self.source_atom} -> {self.target}"
         a, b = self.source_bond
-        return f"[{a}-{b}] -> {self.target}"
+        return f"{prefix}[{a}-{b}] -> {self.target}"
 
 
 @dataclass
@@ -167,20 +204,51 @@ class MechState:
             out[b] += o
         return out
 
+    def nonbonding(self, uid: int, valence: Optional[int] = None) -> Optional[int]:
+        """Zahl der nichtbindenden Elektronen (None bei unbekanntem Element)."""
+        outer = OUTER.get(self.symbols[uid])
+        if outer is None:
+            return None
+        return outer - self.charges[uid] - (self.valence(uid) if valence is None else valence)
+
+    def is_radical(self, uid: int, valence: Optional[int] = None) -> bool:
+        n = self.nonbonding(uid, valence)
+        return n is not None and n % 2 == 1
+
+    def radicals(self) -> List[int]:
+        vals = self.valences()
+        return [u for u in self.symbols if self.is_radical(u, vals[u])]
+
     def atom_ok(self, uid: int, valence: Optional[int] = None) -> bool:
-        table = _VALENCE.get(self.symbols[uid])
+        """Erlaubte Valenz fuer die Ladung -- geschlossenschalig oder als Radikal."""
+        symbol = self.symbols[uid]
+        table = _VALENCE.get(symbol)
         if table is None:
             return True
-        allowed = table.get(self.charges[uid])
-        if allowed is None:
+        val = self.valence(uid) if valence is None else valence
+        charge = self.charges[uid]
+        if val in table.get(charge, ()):
+            return True
+        n = self.nonbonding(uid, val)
+        if n is None or n < 0 or n % 2 == 0:
             return False
-        return (self.valence(uid) if valence is None else valence) in allowed
+        # Radikal: mit einer Bindung mehr waere das Atom abgesaettigt (C•, Br•,
+        # Mg•+), oder ein Halogen traegt ein ueberzaehliges Elektron ([R-Br]•-)
+        if val + 1 in table.get(charge, ()):
+            return True
+        return symbol in _RADICAL_ANION_OK and val in table.get(charge + 1, ())
 
-    def is_closed_shell(self) -> bool:
-        """True, wenn jedes Atom eine erlaubte Valenz fuer seine Ladung hat --
-        ein Zustand, den man als Zwischenstufe zeichnen wuerde."""
+    def is_valid(self) -> bool:
+        """Jedes Atom hat eine erlaubte Valenz (Radikale eingeschlossen) -- ein
+        Zustand, den man als Zwischenstufe zeichnen wuerde."""
         vals = self.valences()
         return all(self.atom_ok(u, vals[u]) for u in self.symbols)
+
+    def is_closed_shell(self) -> bool:
+        """Gueltig und ohne ungepaarte Elektronen -- hier darf ein Mechanismus enden."""
+        vals = self.valences()
+        return all(self.atom_ok(u, vals[u]) and not self.is_radical(u, vals[u])
+                   for u in self.symbols)
 
     def bad_atoms(self) -> List[int]:
         vals = self.valences()
@@ -193,6 +261,8 @@ class MechState:
 
     def apply(self, move: Move) -> "MechState":
         """Fuehrt einen Pfeil aus und liefert den neuen Zustand."""
+        if move.kind != "pair":
+            return self._apply_radical(move)
         new = self.copy()
         c = move.target
         if c not in new.symbols:
@@ -227,6 +297,58 @@ class MechState:
         new.charges[c] -= 1
         return new
 
+    def _bond_change(self, a: int, b: int, delta: int) -> None:
+        key = bond_key(a, b)
+        order = self.bonds.get(key, 0) + delta
+        if order < 0:
+            raise MoveError(f"Bindung {a}-{b} existiert nicht")
+        if order > 3:
+            raise MoveError("Bindungsordnung > 3")
+        if order == 0:
+            self.bonds.pop(key, None)
+        else:
+            self.bonds[key] = order
+
+    def _needs_electron(self, uid: int) -> None:
+        n = self.nonbonding(uid)
+        if n is not None and n < 1:
+            raise MoveError(f"Atom {uid} hat kein Elektron abzugeben")
+
+    def _apply_radical(self, move: Move) -> "MechState":
+        new = self.copy()
+        for uid in (move.target, move.source_atom) + tuple(move.source_bond or ()) \
+                + tuple(move.target_bond or ()):
+            if uid is not None and uid not in new.symbols:
+                raise MoveError(f"Atom {uid} existiert nicht")
+        if move.kind == "set":
+            s, c = move.source_atom, move.target
+            if s is None or s == c:
+                raise MoveError("Ungueltige Quelle")
+            self._needs_electron(s)
+            new.charges[s] += 1
+            new.charges[c] -= 1
+        elif move.kind == "homolysis":
+            if move.source_bond is None:
+                raise MoveError("Homolyse braucht eine Bindung")
+            new._bond_change(*move.source_bond, -1)
+        elif move.kind == "combine":
+            s, c = move.source_atom, move.target
+            if s is None or s == c or not self.is_radical(s) or not self.is_radical(c):
+                raise MoveError("Kombination braucht zwei Radikale")
+            new._bond_change(s, c, +1)
+        elif move.kind == "radical_attack":
+            s = move.source_atom
+            if s is None or move.target_bond is None or not self.is_radical(s):
+                raise MoveError("Radikalangriff braucht ein Radikal und eine Bindung")
+            b, c = move.target_bond
+            if s in (b, c) or b != move.target:
+                raise MoveError("Ungueltiger Radikalangriff")
+            new._bond_change(b, c, -1)
+            new._bond_change(s, b, +1)
+        else:
+            raise MoveError(f"Unbekannte Pfeilart {move.kind}")
+        return new
+
     # ------------------------------------------------------------ RDKit
 
     def to_mol(self, keep: Optional[Iterable[int]] = None,
@@ -259,6 +381,8 @@ class MechState:
             atom.SetFormalCharge(self.charges[uid])
             atom.SetNoImplicit(True)
             atom.SetNumExplicitHs(hcount.get(uid, 0))
+            if self.is_radical(uid):
+                atom.SetNumRadicalElectrons(1)
             atom.SetIntProp(UID_PROP, uid)
             if uid in self.mapno:
                 atom.SetIntProp("mapno", self.mapno[uid])
@@ -275,6 +399,10 @@ class MechState:
                 except Exception:
                     mol.UpdatePropertyCache(strict=False)
                     Chem.FastFindRings(mol)
+        # Radikale aus der eigenen Elektronenbilanz -- RDKit vergibt z.B. einem
+        # nackten Mg-Atom sonst zwei ungepaarte Elektronen
+        for atom in mol.GetAtoms():
+            atom.SetNumRadicalElectrons(1 if self.is_radical(atom.GetIntProp(UID_PROP)) else 0)
         return mol
 
     def species(self, keep: Optional[Iterable[int]] = ()) -> List[Chem.Mol]:
