@@ -357,3 +357,61 @@ def lookup(edukt: str, reagenz: str, zusatz: str = "") -> Optional[Practical]:
         if (plain(v.edukt), plain(v.reagenz), plain(v.zusatz)) == key:
             return practical
     return None
+
+
+# --------------------------------------------------------------------- Benchmark
+
+def state_key(state: MechState) -> str:
+    """Kanonischer Gesamtzustand (Fragmente sortiert, Aromaten erkannt) --
+    unabhaengig von der Kekule-Schreibweise."""
+    parts = sorted(canonical_smiles(state.subset_smiles(f)) or "?" for f in state.fragments())
+    return ".".join(parts)
+
+
+def _boundaries(states) -> List[str]:
+    return [state_key(s) for s in states[1:] if s.is_valid()]
+
+
+def benchmark(ai, beam: int = 8, only: Optional[Sequence[str]] = None) -> List[Dict]:
+    """Laesst ``ai`` (ein MechAI) die Originale der Praktika vorhersagen.
+
+    Je Praktikum: Produkt richtig (top1), unter den besten drei (top3), Anteil
+    der Zwischenstufen der Zeichnung im besten Pfad (inter)."""
+    import time
+    from mechai.predictor import main_fragment, neutral_smiles
+
+    results = []
+    for practical in PRACTICALS:
+        if only and practical.key not in only:
+            continue
+        v = practical.original
+        _, ref_moves, ref_states = replay(practical, v)
+        want = canonical_smiles(practical.product, neutral=True)
+        ref_keys = _boundaries(ref_states)
+
+        edukt, reagenz, zusatz = plain(v.edukt), plain(v.reagenz), plain(v.zusatz)
+        t0 = time.time()
+        start = MechState.from_smiles(edukt, reagenz, zusatz)
+        with rdBase.BlockLogs():
+            edukt_atoms = set(range(Chem.MolFromSmiles(edukt).GetNumAtoms()))
+        paths = ai.search(start, beam_width=beam)
+        got = [neutral_smiles(p.final.subset_smiles(main_fragment(p.final, edukt_atoms)))
+               for p in paths[:3]]
+        inter = 0.0
+        if paths and ref_keys:
+            pred_keys = set(_boundaries(paths[0].states))
+            inter = sum(k in pred_keys for k in ref_keys) / len(ref_keys)
+        results.append({
+            "key": practical.key, "title": practical.title,
+            "top1": bool(got) and got[0] == want, "top3": want in got,
+            "inter": inter, "arrows": len(paths[0].moves) if paths else 0,
+            "ref_arrows": len(ref_moves), "got": got[0] if got else None, "want": want,
+            "seconds": time.time() - t0,
+        })
+    return results
+
+
+def summary(results: Sequence[Dict]) -> Dict[str, float]:
+    n = max(len(results), 1)
+    return {"top1": sum(r["top1"] for r in results), "top3": sum(r["top3"] for r in results),
+            "inter": sum(r["inter"] for r in results) / n, "n": len(results)}
