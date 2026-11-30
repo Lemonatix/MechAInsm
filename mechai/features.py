@@ -9,14 +9,16 @@ Quell-Kandidaten eines Pfeils (lokale Indizes je Graph):
   ``[N, N+E)``           gerichtete Kante: Paar wandert zu ihrem Ende (polar)
   ``[N+E, 2N+E)``        einzelnes Elektron an Atom i             (Radikal: set,
                          combine, radical_attack)
-  ``[2N+E, 2N+2E)``      Homolyse der Kante (nur Richtung klein -> gross)
+  ``[2N+E, 2N+2E)``      Einzelelektron aus der Kante (a -> b): Homolyse oder
+                         Einelektronenuebertragung aus der Bindung (a wird Kation)
   ``2N+2E``              STOP
 
 Ziel-Kandidaten:
   polare Quelle:         ``[0, N)`` Atome
   Einzelelektron-Quelle: ``[0, N)`` set-Ziel, ``[N, 2N)`` combine-Partner,
                          ``[2N, 2N+E)`` angegriffene Kante (b -> c), Angriff an b
-  Homolyse:              kein Ziel
+  Einzelelektron-Kante:  ``[0, N)`` set-Ziel, ``N`` Homolyse (nur Richtung
+                         klein -> gross, damit jede Bindung einmal vorkommt)
 """
 
 from __future__ import annotations
@@ -223,9 +225,6 @@ def featurize(state: MechState, history: History) -> Graph:
             attr.append([order, ring, touched])
     edge_index = np.array([src, dst], dtype=np.int64).reshape(2, -1)
     edge_attr = np.array(attr, dtype=np.int64).reshape(-1, 3)
-    # Homolyse nur einmal je Bindung anbieten
-    if e:
-        source_mask[2 * n + e: 2 * n + 2 * e] = edge_index[0] < edge_index[1]
 
     closed = bad == 0 and not any_radical
     source_mask[-1] = closed and history.step > 0
@@ -254,7 +253,10 @@ def encode_move(graph: Graph, move: Optional[Move]) -> Tuple[int, int]:
         return n + _edge_lookup(graph, a, b), pos[move.target]
     if move.kind == "homolysis":
         a, b = sorted(pos[u] for u in move.source_bond)
-        return 2 * n + e + _edge_lookup(graph, a, b), -1
+        return 2 * n + e + _edge_lookup(graph, a, b), n
+    if move.kind == "set" and move.source_bond is not None:
+        a, b = (pos[u] for u in move.source_bond)
+        return 2 * n + e + _edge_lookup(graph, a, b), pos[move.target]
     s = n + e + pos[move.source_atom]
     if move.kind == "set":
         return s, pos[move.target]
@@ -304,6 +306,11 @@ def target_features(graph: Graph, src: int) -> Tuple[np.ndarray, np.ndarray, np.
                 queue.append(v)
 
     kind = graph.source_kind(src)
+    if kind == HOMOLYSIS:
+        mask = np.ones(n + 1, dtype=bool)
+        mask[origin] = mask[pivot] = False
+        mask[n] = origin < pivot
+        return dist, order_to_pivot, mask
     if kind == SINGLE_ATOM:
         set_mask = np.ones(n, dtype=bool)
         set_mask[origin] = False
@@ -333,7 +340,10 @@ def decode_move(graph: Graph, src: int, tgt: int) -> Optional[Move]:
     if kind == PAIR_BOND:
         return Move(target=uid[tgt], source_bond=(uid[origin], uid[pivot]))
     if kind == HOMOLYSIS:
-        return Move(target=uid[pivot], source_bond=(uid[origin], uid[pivot]), kind="homolysis")
+        if tgt == n:
+            return Move(target=uid[pivot], source_bond=(uid[origin], uid[pivot]),
+                        kind="homolysis")
+        return Move(target=uid[tgt], source_bond=(uid[origin], uid[pivot]), kind="set")
     if tgt < n:
         return Move(target=uid[tgt], source_atom=uid[origin], kind="set")
     if tgt < 2 * n:
@@ -355,11 +365,8 @@ def trajectory(state: MechState, moves: Sequence[Move]):
         if move is None:
             out.append((graph, src, -1, None, None, None))
             break
-        if tgt < 0:
-            out.append((graph, src, -1, None, None, None))
-        else:
-            dist, order, mask = target_features(graph, src)
-            out.append((graph, src, tgt, dist, order, mask))
+        dist, order, mask = target_features(graph, src)
+        out.append((graph, src, tgt, dist, order, mask))
         state = state.apply(move)
         history = history.after(move)
     return out
