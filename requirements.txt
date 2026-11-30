@@ -2,3 +2,4 @@ streamlit
 rdkit
 plotly
 numpy
+torch
