@@ -1,0 +1,189 @@
+"""
+Graph-Netz, das den naechsten Elektronenpfeil vorhersagt.
+
+Aufbau:
+- Einbettung kategorialer Atom-/Bindungsmerkmale
+- L Message-Passing-Schichten (GINE-artig, Kantenmerkmale in der Nachricht)
+  mit einem virtuellen Knoten je Graph, damit getrennte Molekuele (Substrat
+  und Reagenz) voneinander wissen
+- Quellkopf: Punktzahl fuer jedes freie Elektronenpaar, jede gerichtete
+  Bindung und STOP -- Softmax ueber alle Kandidaten eines Graphen
+- Zielkopf: gegeben die Quelle, Punktzahl fuer jedes Atom (mit Distanz und
+  Bindungsordnung zum Pivot-Atom als Paarmerkmal)
+- Klassenkopf: Mechanismusklasse aus dem Startzustand (nur zur Anzeige)
+
+Reines PyTorch, keine weiteren Abhaengigkeiten.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, List, Optional, Sequence
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from mechai.features import DIST_BUCKETS, EDGE_VOCAB, MAX_STEP, NODE_VOCAB, Graph
+
+
+def _mlp(inp: int, hidden: int, out: int) -> nn.Sequential:
+    return nn.Sequential(nn.Linear(inp, hidden), nn.SiLU(), nn.Linear(hidden, out))
+
+
+class CategoricalEmbedding(nn.Module):
+    def __init__(self, vocab: Sequence[int], dim: int):
+        super().__init__()
+        self.tables = nn.ModuleList(nn.Embedding(v, dim) for v in vocab)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return sum(table(x[:, i]) for i, table in enumerate(self.tables))
+
+
+class Layer(nn.Module):
+    def __init__(self, dim: int):
+        super().__init__()
+        self.edge = nn.Linear(dim, dim)
+        self.update = _mlp(dim, 2 * dim, dim)
+        self.norm = nn.LayerNorm(dim)
+        self.virtual = _mlp(dim, dim, dim)
+        self.vnorm = nn.LayerNorm(dim)
+
+    def forward(self, h, e, edge_index, batch, vnode, num_graphs):
+        h = h + vnode[batch]
+        src, dst = edge_index
+        msg = F.silu(h[src] + self.edge(e))
+        agg = torch.zeros_like(h).index_add_(0, dst, msg)
+        h = self.norm(h + self.update(h + agg))
+        pooled = torch.zeros(num_graphs, h.shape[1], device=h.device).index_add_(0, batch, h)
+        counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).unsqueeze(1)
+        vnode = self.vnorm(vnode + self.virtual(pooled / counts))
+        return h, vnode
+
+
+class MechanismNet(nn.Module):
+    def __init__(self, dim: int = 160, layers: int = 6, num_classes: int = 1):
+        super().__init__()
+        self.config = {"dim": dim, "layers": layers, "num_classes": num_classes}
+        self.node_embed = CategoricalEmbedding(NODE_VOCAB, dim)
+        self.edge_embed = CategoricalEmbedding(EDGE_VOCAB, dim)
+        self.glob_embed = CategoricalEmbedding([MAX_STEP + 1, 2, 5], dim)
+        self.layers = nn.ModuleList(Layer(dim) for _ in range(layers))
+        self.atom_source = _mlp(dim, dim, 1)
+        self.bond_source = _mlp(3 * dim, dim, 1)
+        self.stop = _mlp(2 * dim, dim, 1)
+        self.query_atom = _mlp(dim, dim, dim)
+        self.query_bond = _mlp(3 * dim, dim, dim)
+        self.dist_embed = nn.Embedding(DIST_BUCKETS, dim)
+        self.order_embed = nn.Embedding(4, dim)
+        self.target = _mlp(3 * dim, dim, 1)
+        self.classifier = _mlp(dim, dim, num_classes)
+
+    # ---------------------------------------------------------------- Kodierung
+
+    def encode(self, batch: Dict[str, torch.Tensor]):
+        h = self.node_embed(batch["x"])
+        e = self.edge_embed(batch["edge_attr"])
+        num_graphs = batch["glob"].shape[0]
+        vnode = self.glob_embed(batch["glob"])
+        for layer in self.layers:
+            h, vnode = layer(h, e, batch["edge_index"], batch["batch"], vnode, num_graphs)
+        return h, e, vnode
+
+    def source_logits(self, h, e, vnode, batch) -> torch.Tensor:
+        """Logits aller Quell-Kandidaten, in der Reihenfolge von batch['src_slot']."""
+        src, dst = batch["edge_index"]
+        atom = self.atom_source(h).squeeze(-1)
+        bond = self.bond_source(torch.cat([h[src], h[dst], e], -1)).squeeze(-1)
+        pooled = torch.zeros_like(vnode).index_add_(0, batch["batch"], h)
+        counts = torch.bincount(batch["batch"], minlength=vnode.shape[0]).clamp(min=1)
+        stop = self.stop(torch.cat([vnode, pooled / counts.unsqueeze(1)], -1)).squeeze(-1)
+        logits = torch.cat([atom, bond, stop])
+        logits = logits.masked_fill(~batch["source_mask"], -1e9)
+        return logits
+
+    def target_logits(self, h, e, batch, src_kind, origin, pivot, edge_of_source,
+                      target_graph, dist, order) -> torch.Tensor:
+        """Ziel-Logits fuer alle Atome. ``origin``/``pivot`` je Graph (globale
+        Knotenindizes); ``target_graph`` ordnet jedes Atom seinem Graphen zu."""
+        q_atom = self.query_atom(h[pivot])
+        q_bond = self.query_bond(torch.cat([h[origin], h[pivot],
+                                            e[edge_of_source.clamp(min=0)]], -1))
+        q = torch.where(src_kind.unsqueeze(1), q_bond, q_atom)
+        pair = torch.cat([q[target_graph], h, self.dist_embed(dist) + self.order_embed(order)], -1)
+        return self.target(pair).squeeze(-1)
+
+
+# -------------------------------------------------------------------- Batches
+
+def segment_log_softmax(logits: torch.Tensor, segment: torch.Tensor, num: int) -> torch.Tensor:
+    maxima = torch.full((num,), -1e30, device=logits.device).scatter_reduce(
+        0, segment, logits, reduce="amax", include_self=True)
+    shifted = logits - maxima[segment]
+    sums = torch.zeros(num, device=logits.device).index_add_(0, segment, shifted.exp())
+    return shifted - sums.log()[segment]
+
+
+def collate(graphs: Sequence[Graph]) -> Dict[str, torch.Tensor]:
+    """Fasst Graphen zu einem Batch zusammen. Die Quell-Kandidaten werden in
+    der Reihenfolge [alle Atome, alle Kanten, alle STOPs] angeordnet;
+    ``src_offset`` uebersetzt lokale Quellindizes in diese Reihenfolge."""
+    xs, eis, eas, masks_atom, masks_edge, masks_stop, globs, batch = [], [], [], [], [], [], [], []
+    node_offset = edge_offset = 0
+    node_offsets, edge_offsets = [], []
+    for gi, g in enumerate(graphs):
+        xs.append(g.x)
+        eis.append(g.edge_index.astype(np.int64) + node_offset)
+        eas.append(g.edge_attr)
+        masks_atom.append(g.source_mask[: g.n])
+        masks_edge.append(g.source_mask[g.n: g.n + g.edge_index.shape[1]])
+        masks_stop.append(g.source_mask[-1:])
+        globs.append(g.glob)
+        batch.append(np.full(g.n, gi, dtype=np.int64))
+        node_offsets.append(node_offset)
+        edge_offsets.append(edge_offset)
+        node_offset += g.n
+        edge_offset += g.edge_index.shape[1]
+    num_nodes, num_edges = node_offset, edge_offset
+    edge_batch = np.concatenate([np.full(g.edge_index.shape[1], i, dtype=np.int64)
+                                 for i, g in enumerate(graphs)]) if num_edges else np.zeros(0, np.int64)
+    return {
+        "x": torch.from_numpy(np.concatenate(xs).astype(np.int64)),
+        "edge_index": torch.from_numpy(np.concatenate(eis, axis=1).astype(np.int64)),
+        "edge_attr": torch.from_numpy(np.concatenate(eas).astype(np.int64)),
+        "glob": torch.from_numpy(np.stack(globs).astype(np.int64)),
+        "batch": torch.from_numpy(np.concatenate(batch)),
+        "source_mask": torch.from_numpy(np.concatenate(masks_atom + masks_edge + masks_stop)),
+        "source_segment": torch.from_numpy(np.concatenate(
+            [np.concatenate(batch), edge_batch, np.arange(len(graphs), dtype=np.int64)])),
+        "node_offsets": torch.tensor(node_offsets),
+        "edge_offsets": torch.tensor(edge_offsets),
+        "num_nodes": torch.tensor(num_nodes),
+        "num_edges": torch.tensor(num_edges),
+    }
+
+
+def global_source_index(batch, graph_index: int, graph: Graph, local: int) -> int:
+    """Lokaler Quellindex eines Graphen -> Position in den Batch-Logits."""
+    n = graph.n
+    num_nodes = int(batch["num_nodes"])
+    num_edges = int(batch["num_edges"])
+    if local < n:
+        return int(batch["node_offsets"][graph_index]) + local
+    if local < n + graph.edge_index.shape[1]:
+        return num_nodes + int(batch["edge_offsets"][graph_index]) + (local - n)
+    return num_nodes + num_edges + graph_index
+
+
+def save(model: MechanismNet, path: str, classes: List[str], extra: Optional[dict] = None):
+    state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    torch.save({"state_dict": state, "config": model.config,
+                "classes": classes, "extra": extra or {}}, path)
+
+
+def load(path: str, device: str = "cpu"):
+    blob = torch.load(path, map_location=device, weights_only=False)
+    model = MechanismNet(**blob["config"])
+    model.load_state_dict(blob["state_dict"])
+    model.eval()
+    return model, blob["classes"], blob.get("extra", {})
