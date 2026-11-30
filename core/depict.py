@@ -23,10 +23,26 @@ def layout(mol: Chem.Mol, reference: Optional[Chem.Mol] = None) -> Chem.Mol:
     """Erzeugt 2D-Koordinaten. ``reference`` haelt die Orientierung stabil."""
     prepared = Chem.Mol(mol)
     with rdBase.BlockLogs():
-        rdCoordGen.AddCoords(prepared)
+        if _is_bridged(prepared):
+            # CoordGen faltet verbrueckte Bicyclen (Campher) zusammen; RDKit hat
+            # dafuer Ringvorlagen (Norbornan u.a.)
+            rdDepictor.Compute2DCoords(prepared, useRingTemplates=True)
+        else:
+            rdCoordGen.AddCoords(prepared)
         if reference is not None and reference.GetNumConformers():
             _align_to(prepared, reference)
     return prepared
+
+
+def _is_bridged(mol: Chem.Mol) -> bool:
+    """Zwei Ringe, die sich mehr als eine Bindung teilen (verbrueckter Bicyclus)."""
+    try:
+        Chem.FastFindRings(mol)
+        rings = [set(r) for r in mol.GetRingInfo().AtomRings()]
+    except Exception:
+        return False
+    return any(len(rings[i] & rings[j]) >= 3
+               for i in range(len(rings)) for j in range(i + 1, len(rings)))
 
 
 def _align_to(mol: Chem.Mol, reference: Chem.Mol) -> None:
