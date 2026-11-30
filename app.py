@@ -22,11 +22,11 @@ def predict_nmr_cached(smiles: str) -> dict:
     return NMRPredictor.predict_nmr(smiles)
 
 @st.cache_data(show_spinner=False)
-def predict_mechanism_cached(edukt: str, reagenz: str, dark_mode: bool,
+def predict_mechanism_cached(edukt: str, reagenz: str, zusatz: str, dark_mode: bool,
                              show_lone_pairs: bool) -> dict:
     """Mechanismus-Vorhersage durch MechAI (Beam-Search ueber Elektronenpfeile)."""
     return present.predict(edukt, reagenz, dark_mode=dark_mode,
-                           show_lone_pairs=show_lone_pairs)
+                           show_lone_pairs=show_lone_pairs, zusatz=zusatz)
 
 
 def is_valid_smiles(smiles: str) -> bool:
@@ -785,8 +785,17 @@ with st.form(key="reaktionsparameter_form"):
         if not reagenz_valid and reagenz_input.strip() != "":
             st.markdown('<p style="color: #ff6b6b; font-size: 0.85rem; margin-top: 0.25rem;">⚠️ Ungültiges SMILES-Format für das Reagenz</p>', unsafe_allow_html=True)
 
+    zusatz_input = st.text_input(
+        "Zusätze / Katalysator (optional)",
+        value="",
+        help="Weitere Spezies, getrennt durch '.', z.B. Cl[Al](Cl)Cl für AlCl3, "
+             "[OH3+] für Säurekatalyse, O für Wasser zur Aufarbeitung")
+    zusatz_valid = zusatz_input.strip() == "" or is_valid_smiles(zusatz_input)
+    if not zusatz_valid:
+        st.markdown('<p style="color: #ff6b6b; font-size: 0.85rem; margin-top: 0.25rem;">⚠️ Ungültiges SMILES-Format für die Zusätze</p>', unsafe_allow_html=True)
+
     # Enable button only if both inputs are valid and not empty
-    is_valid_run = edukt_valid and reagenz_valid and edukt_input.strip() != "" and reagenz_input.strip() != ""
+    is_valid_run = edukt_valid and reagenz_valid and zusatz_valid and edukt_input.strip() != "" and reagenz_input.strip() != ""
     
     submit_button = st.form_submit_button("Mechanismus generieren", disabled=not is_valid_run)
 
@@ -794,11 +803,12 @@ with st.form(key="reaktionsparameter_form"):
 if "prediction_result" not in st.session_state:
     st.session_state.prediction_result = None
 if "last_inputs" not in st.session_state:
-    st.session_state.last_inputs = (None, None)
+    st.session_state.last_inputs = (None, None, None)
 
 if submit_button:
     with st.spinner("MechAI sucht den Mechanismus..."):
-        st.session_state.last_inputs = (edukt_input.strip(), reagenz_input.strip())
+        st.session_state.last_inputs = (edukt_input.strip(), reagenz_input.strip(),
+                                        zusatz_input.strip())
         st.session_state.prediction_result = True
 
 def _inline_svg(svg: str) -> str:
@@ -817,11 +827,11 @@ def _molblock(smiles: str) -> str:
 
 # Display prediction result if cached
 if st.session_state.prediction_result is not None:
-    last_edukt, last_reagenz = st.session_state.last_inputs
+    last_edukt, last_reagenz, last_zusatz = st.session_state.last_inputs
     dark_mode = (visual_style_input == "Dark-Mode (Modern)")
     with st.spinner("MechAI sucht den Mechanismus..."):
-        prediction_result = predict_mechanism_cached(last_edukt, last_reagenz, dark_mode,
-                                                     show_lone_pairs_input)
+        prediction_result = predict_mechanism_cached(last_edukt, last_reagenz, last_zusatz,
+                                                     dark_mode, show_lone_pairs_input)
 
     if prediction_result.get("status") in ("no_match", "invalid_input"):
         st.warning(prediction_result.get("error_message", "Kein Mechanismus gefunden."))
@@ -835,9 +845,11 @@ if st.session_state.prediction_result is not None:
         confidence = prediction_result.get("confidence", 0.0)
         steps = prediction_result.get("steps", [])
 
+        stereo_products = prediction_result.get("stereo_products") or []
+        product_display = stereo_products[0][0] if stereo_products else product_smiles
         edukt_svg = present.render_smiles(last_edukt, dark_mode=dark_mode)
         reagenz_svg = present.render_smiles(last_reagenz, dark_mode=dark_mode)
-        produkt_svg = present.render_smiles(product_smiles, dark_mode=dark_mode)
+        produkt_svg = present.render_smiles(product_display, dark_mode=dark_mode)
 
         with st.container():
             st.write("")
@@ -856,6 +868,8 @@ if st.session_state.prediction_result is not None:
             badges = [f'<span class="badge">Modell: {html.escape(model_info.get("name", "MechAI"))}</span>',
                       f'<span class="badge badge-confidence">Konfidenz: {confidence * 100:.1f}%</span>',
                       f'<span class="badge">{prediction_result.get("arrow_count", 0)} Elektronenpfeile in {len(steps)} Schritten</span>']
+            if prediction_result.get("practical"):
+                badges.append(f'<span class="badge">OC-Praktikum {html.escape(prediction_result["practical"])}</span>')
             if prediction_result.get("classes"):
                 name, prob = prediction_result["classes"][0]
                 badges.append(f'<span class="badge">Klasse: {html.escape(name)} ({prob * 100:.0f}%)</span>')
@@ -887,7 +901,7 @@ if st.session_state.prediction_result is not None:
             with m_col2:
                 st.iframe(wrap_svg(reagenz_svg, "Reagenz", last_reagenz, "#c084fc", dark_mode=dark_mode), height=540)
             with m_col3:
-                st.iframe(wrap_svg(produkt_svg, "Erwartetes Produkt", product_smiles, "#10b981", dark_mode=dark_mode), height=540)
+                st.iframe(wrap_svg(produkt_svg, "Erwartetes Produkt", product_display, "#10b981", dark_mode=dark_mode), height=540)
 
             tab1, tab2, tab3 = st.tabs([
                 "📁 Reaktionsschritt-Kette (Horizontal)",
@@ -909,6 +923,20 @@ if st.session_state.prediction_result is not None:
                         f'<div style="background: {scheme_bg}; border-radius: 12px; '
                         f'padding: 1.5rem; overflow-x: auto;">{scheme}</div>'),
                         unsafe_allow_html=True)
+
+                    if any("@" in smi or "/" in smi or "\\" in smi for smi, _ in stereo_products):
+                        st.write("#### Stereochemie")
+                        if prediction_result.get("stereo_racemic"):
+                            st.caption("Angriff auf enantiotope Seiten: Es entsteht ein Racemat.")
+                        if prediction_result.get("stereo_relative"):
+                            st.caption("Das Edukt hatte keine Stereoangaben; die Konfiguration des "
+                                       "starren Bicyclus wurde aus der 3D-Struktur gesetzt und gilt "
+                                       "relativ.")
+                        st.table([{"Stereoisomer": smi, "Anteil": f"{share * 100:.0f} %"}
+                                  for smi, share in stereo_products])
+                        st.caption("Stereochemie aus Regeln je Elementarschritt (Retention, "
+                                   "SN2-Inversion, Seitenwahl nach sterischer Abschirmung in 3D), "
+                                   "nicht vom Netz gelernt.")
 
                     st.write("#### Elementarschritte")
                     st.markdown("\n".join(
