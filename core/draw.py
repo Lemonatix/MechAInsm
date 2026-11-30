@@ -590,7 +590,8 @@ def render(species: Sequence[Chem.Mol], arrows: Sequence[Arrow] = (),
 
     drawer = rdMolDraw2D.MolDraw2DSVG(-1, -1)
     options = drawer.drawOptions()
-    rdMolDraw2D.SetACS1996Mode(options, rdMolDraw2D.MeanBondLength(drawable))
+    # Einzelatome (Mg, Br-) haben keine Bindung -> Standardlaenge 1.5 wie CoordGen
+    rdMolDraw2D.SetACS1996Mode(options, rdMolDraw2D.MeanBondLength(drawable) or 1.5)
 
     if label_scale != 1.0:
         options.fixedFontSize = max(4, int(round(options.fixedFontSize * label_scale)))
@@ -760,7 +761,7 @@ def _arrow_overlay(mol: Chem.Mol, arrows: Sequence[Arrow], coords_of,
         if path:
             paths.append(f'<path d="{path}" fill="none" stroke="{colour}" '
                          f'stroke-width="{ARROW_WIDTH * unit:.2f}" stroke-linecap="round" '
-                         f'marker-end="url(#mech-head)" />')
+                         f'marker-end="url(#{"mech-half" if arrow.half else "mech-head"})" />')
 
     if not paths:
         return ""
@@ -771,7 +772,13 @@ def _arrow_overlay(mol: Chem.Mol, arrows: Sequence[Arrow], coords_of,
               f'markerWidth="{head:.2f}" markerHeight="{width:.2f}" '
               f'refX="{head * 0.9:.2f}" refY="{width / 2:.2f}" '
               f'orient="auto"><polygon points="0 0, {head:.2f} {width / 2:.2f}, '
-              f'0 {width:.2f}" fill="{colour}" /></marker></defs>')
+              f'0 {width:.2f}" fill="{colour}" /></marker>'
+              # Fischhaken: nur die aeussere Haelfte der Spitze
+              f'<marker id="mech-half" markerUnits="userSpaceOnUse" '
+              f'markerWidth="{head:.2f}" markerHeight="{width:.2f}" '
+              f'refX="{head * 0.9:.2f}" refY="{width / 2:.2f}" '
+              f'orient="auto"><polygon points="0 0, {head:.2f} {width / 2:.2f}, '
+              f'0 {width / 2:.2f}" fill="{colour}" /></marker></defs>')
     return marker + "\n" + "\n".join(paths)
 
 
