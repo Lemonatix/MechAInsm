@@ -25,9 +25,9 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 
-from mechai.features import (History, featurize, move_from_indices, source_atoms,
-                             target_features)
-from mechai.model import collate, load, segment_log_softmax
+from mechai.features import (HOMOLYSIS, SINGLE_ATOM, STOP, History, decode_move,
+                             featurize, source_atoms, target_features)
+from mechai.model import collate, load, segment_log_softmax, source_positions
 from mechai.state import MechState, Move, MoveError, canonical_smiles
 
 DEFAULT_MODEL = os.environ.get("MECHAI_MODEL") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -62,7 +62,7 @@ def _state_key(state: MechState) -> Tuple:
 def _plausible(state: MechState) -> bool:
     if any(abs(c) > 2 for c in state.charges.values()):
         return False
-    if len(state.bad_atoms()) > 3:
+    if len(state.bad_atoms()) > 3 or len(state.radicals()) > 4:
         return False
     vals = state.valences()
     for uid, v in vals.items():
@@ -121,41 +121,49 @@ class MechAI:
             logits = self.model.source_logits(h, e, vnode, batch)
             logp = segment_log_softmax(logits, batch["source_segment"], len(graphs))
 
-            num_nodes = int(batch["num_nodes"])
-            num_edges = int(batch["num_edges"])
             candidates: List[_Beam] = []
             for gi, (beam, graph) in enumerate(zip(beams, graphs)):
                 node_off = int(batch["node_offsets"][gi])
                 edge_off = int(batch["edge_offsets"][gi])
-                n, m = graph.n, graph.edge_index.shape[1]
-                positions = np.concatenate([
-                    np.arange(node_off, node_off + n),
-                    num_nodes + np.arange(edge_off, edge_off + m),
-                    [num_nodes + num_edges + gi]])
-                local = logp[torch.from_numpy(positions)]
-                k = min(top_sources, int(torch.isfinite(local).sum()))
+                n, m = graph.n, graph.e
+                local = logp[torch.from_numpy(source_positions(batch, gi, graph))]
+                k = min(top_sources, int((local > -1e8).sum()))
                 values, order = local.topk(k)
                 for lp_src, src in zip(values.tolist(), order.tolist()):
                     if lp_src < -30:
                         continue
-                    if src == graph.num_sources - 1:
+                    kind = graph.source_kind(src)
+                    if kind == STOP:
                         finished.append(Pathway(beam.moves, beam.states, beam.logp + lp_src))
                         continue
-                    dist, ordr, mask = target_features(graph, src)
-                    origin, pivot = source_atoms(graph, src)
-                    kind = torch.tensor([src >= n])
-                    edge_idx = torch.tensor([edge_off + (src - n) if src >= n else -1])
-                    hs = h[node_off: node_off + n]
-                    tl = self.model.target_logits(
-                        hs, e, None, kind, torch.tensor([origin]), torch.tensor([pivot]),
-                        edge_idx, torch.zeros(n, dtype=torch.long),
-                        torch.from_numpy(dist), torch.from_numpy(ordr))
-                    tl = tl.masked_fill(~torch.from_numpy(mask), -1e9)
-                    tlp = torch.log_softmax(tl, -1)
-                    kt = min(top_targets, int(mask.sum()))
-                    tv, ti = tlp.topk(kt)
-                    for lp_t, tgt in zip(tv.tolist(), ti.tolist()):
-                        move = move_from_indices(graph, src, tgt)
+                    if kind == HOMOLYSIS:
+                        options = [(0.0, -1)]
+                    else:
+                        dist, ordr, mask = target_features(graph, src)
+                        origin, pivot = source_atoms(graph, src)
+                        hs = h[node_off: node_off + n]
+                        if kind == SINGLE_ATOM:
+                            tl = self.model.single_target_logits(
+                                hs, e[edge_off: edge_off + m],
+                                torch.from_numpy(graph.edge_index.astype(np.int64)), origin,
+                                torch.from_numpy(dist), torch.from_numpy(ordr))
+                        else:
+                            is_bond = torch.tensor([src >= n])
+                            edge_idx = torch.tensor([edge_off + (src - n) if src >= n else -1])
+                            tl = self.model.target_logits(
+                                hs, e, None, is_bond, torch.tensor([origin]),
+                                torch.tensor([pivot]), edge_idx,
+                                torch.zeros(n, dtype=torch.long),
+                                torch.from_numpy(dist), torch.from_numpy(ordr))
+                        if not mask.any():
+                            continue
+                        tl = tl.masked_fill(~torch.from_numpy(mask), -1e9)
+                        tlp = torch.log_softmax(tl, -1)
+                        kt = min(top_targets, int(mask.sum()))
+                        tv, ti = tlp.topk(kt)
+                        options = list(zip(tv.tolist(), ti.tolist()))
+                    for lp_t, tgt in options:
+                        move = decode_move(graph, src, tgt)
                         try:
                             new_state = beam.state.apply(move)
                         except MoveError:
@@ -201,7 +209,7 @@ def split_steps(path: Pathway) -> List[Tuple[int, int]]:
     steps = []
     start = 0
     for i in range(len(path.moves)):
-        if path.states[i + 1].is_closed_shell():
+        if path.states[i + 1].is_valid():
             steps.append((start, i + 1))
             start = i + 1
     if start < len(path.moves):
