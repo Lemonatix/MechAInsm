@@ -60,6 +60,11 @@ def _name(state: MechState, uid: int) -> str:
 
 
 def _describe_radical(state: MechState, move: Move) -> Tuple[str, str]:
+    if move.kind == "set" and move.source_bond is not None:
+        a, b = move.source_bond
+        return "set", (f"Einelektronenübertragung: Die {state.symbols[a]}–{state.symbols[b]}-"
+                       f"Bindung gibt ein Elektron an das {_name(state, move.target)} ab; "
+                       f"es entsteht ein Radikalkation.")
     if move.kind == "set":
         return "set", (f"Einelektronenübertragung: Das {_name(state, move.source_atom)} gibt "
                        f"ein Elektron an das {_name(state, move.target)} ab.")
@@ -172,7 +177,10 @@ def arrows_for(state: MechState, moves: Sequence[Move]) -> List[Arrow]:
     arrows = []
     for move in moves:
         c = move.target
-        if move.kind == "set":
+        if move.kind == "set" and move.source_bond is not None:
+            bond = Anchor(tuple(sorted(move.source_bond)))
+            arrows.append(Arrow(bond, Anchor((c,)), "attack", half=True))
+        elif move.kind == "set":
             arrows.append(Arrow(Anchor((move.source_atom,)), Anchor((c,)), "attack", half=True))
         elif move.kind == "homolysis":
             a, b = move.source_bond
@@ -180,17 +188,18 @@ def arrows_for(state: MechState, moves: Sequence[Move]) -> List[Arrow]:
             arrows.append(Arrow(bond, Anchor((a,)), "break", half=True))
             arrows.append(Arrow(bond, Anchor((b,)), "break", half=True))
         elif move.kind == "combine":
+            # Die Partner stehen oft in getrennten Molekuelen weit auseinander;
+            # die Mitte zwischen ihnen laege dann irgendwo in der Struktur.
+            # Jeder Fischhaken zeigt deshalb auf den Partner.
             s = move.source_atom
-            mid = Anchor(tuple(sorted((s, c))))
-            arrows.append(Arrow(Anchor((s,)), mid, "attack", half=True))
-            arrows.append(Arrow(Anchor((c,)), mid, "attack", half=True))
+            arrows.append(Arrow(Anchor((s,)), Anchor((c,)), "attack", half=True))
+            arrows.append(Arrow(Anchor((c,)), Anchor((s,)), "attack", half=True))
         elif move.kind == "radical_attack":
             s = move.source_atom
             b, other = move.target_bond
-            new_bond = Anchor(tuple(sorted((s, b))))
             old_bond = Anchor(tuple(sorted((b, other))))
-            arrows.append(Arrow(Anchor((s,)), new_bond, "attack", half=True))
-            arrows.append(Arrow(old_bond, new_bond, "attack", half=True))
+            arrows.append(Arrow(Anchor((s,)), Anchor((b,)), "attack", half=True))
+            arrows.append(Arrow(old_bond, Anchor((s,)), "attack", half=True))
             arrows.append(Arrow(old_bond, Anchor((other,)), "break", half=True))
         elif move.source_bond is None:
             s = move.source_atom
@@ -201,8 +210,12 @@ def arrows_for(state: MechState, moves: Sequence[Move]) -> List[Arrow]:
             source = Anchor(tuple(sorted((a, b))))
             if c == b:
                 arrows.append(Arrow(source, Anchor((b,)), "break"))
-            else:
+            elif state.order(b, c):
                 arrows.append(Arrow(source, Anchor(tuple(sorted((b, c)))), "attack"))
+            else:
+                # Neue Bindung, oft zu einem anderen Molekuel: Pfeil auf das
+                # angegriffene Atom (die Mitte laege irgendwo dazwischen)
+                arrows.append(Arrow(source, Anchor((c,)), "attack"))
     return arrows
 
 
@@ -235,7 +248,12 @@ _SHORT = {"[Br-]": "Br-", "[Cl-]": "Cl-", "[I-]": "I-", "[F-]": "F-", "O": "H2O"
           "CO": "MeOH", "CCO": "EtOH", "C[O-]": "MeO-", "CC[O-]": "EtO-",
           "CC(C)(C)[O-]": "tBuO-", "CC(C)O": "iPrOH", "[Na+]": "Na+", "[Li+]": "Li+",
           "[K+]": "K+", "N": "NH3", "[NH4+]": "NH4+", "O=C=O": "CO2", "[H+]": "H+",
-          "CC(=O)O": "AcOH", "CC(=O)[O-]": "AcO-", "O=S(=O)(O)O": "H2SO4"}
+          "CC(=O)O": "AcOH", "CC(=O)[O-]": "AcO-", "O=S(=O)(O)O": "H2SO4",
+          "O=P(Cl)(Cl)Cl": "POCl3", "ClP(Cl)(Cl)(Cl)Cl": "PCl5", "Cl[Al](Cl)Cl": "AlCl3",
+          "Cl[Al-](Cl)(Cl)Cl": "AlCl4-", "O=NO": "HNO2", "O=N[O-]": "NO2-",
+          "BrC(Br)Br": "CHBr3", "ClC(Cl)Cl": "CHCl3", "OI": "HOI", "CI": "MeI", "CCI": "EtI",
+          "[Mg]": "Mg", "O[Mg]Br": "MgBrOH", "[Cu]": "Cu", "I[Cu]": "CuI",
+          "[AlH3]": "AlH3", "[Li+]": "Li+"}
 
 
 def short_label(smiles: str) -> str:
@@ -273,7 +291,7 @@ def _drawn_species(state: MechState, frags: Sequence[Set[int]], keep: Set[int]):
 
 def build_scheme(path: Pathway, edukt_atoms: Set[int], dark_mode: bool,
                  show_lone_pairs: bool, conditions: str = "",
-                 workup_product: Optional[str] = None) -> str:
+                 workup_product: Optional[str] = None, stereo=None) -> str:
     """Ein Reaktionsschema wie in ChemDraw: je Elementarschritt ein Zustand mit
     Elektronenpfeilen, dazwischen Reaktionspfeile; abgespaltene Teilchen
     stehen als "– X" unter dem Pfeil."""
@@ -297,8 +315,13 @@ def build_scheme(path: Pathway, edukt_atoms: Set[int], dark_mode: bool,
             out.append(short_label(state.subset_smiles(frag)))
         return out
 
+    from mechai.stereo import apply_to
+
+    def with_stereo(index: int) -> MechState:
+        return apply_to(path.states[index], stereo, index) if stereo else path.states[index]
+
     for number, (i, j) in enumerate(steps):
-        state = path.states[i]
+        state = with_stereo(i)
         moves = path.moves[i:j]
         involved = _involved(moves)
         main = main_fragment(state, edukt_atoms)
@@ -313,7 +336,7 @@ def build_scheme(path: Pathway, edukt_atoms: Set[int], dark_mode: bool,
         svgs.append(svg)
         drawn_atoms = set().union(*chosen)
 
-    final = path.final
+    final = with_stereo(len(path.states) - 1)
     main = main_fragment(final, edukt_atoms)
     gone = leaving(final, [main], set())
     labels.append(ReactionArrow(below=" ".join(f"– {g}" for g in gone)))
@@ -328,6 +351,28 @@ def build_scheme(path: Pathway, edukt_atoms: Set[int], dark_mode: bool,
     if conditions and labels:
         labels[0].above = conditions
     return compose(svgs, labels, dark_mode=dark_mode)
+
+
+def neutral_stereo_smiles(state: MechState, frag: Set[int]) -> str:
+    """Hauptprodukt mit Stereochemie, Protonierungszustand ausgeglichen."""
+    smi = state.stereo_smiles(frag)
+    with rdBase.BlockLogs():
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            return smi
+        try:
+            from rdkit.Chem.MolStandardize import rdMolStandardize
+            mol = rdMolStandardize.Uncharger().uncharge(mol)
+            for atom in mol.GetAtoms():
+                if atom.GetFormalCharge() > 0 and atom.GetTotalNumHs() > 0 \
+                        and atom.GetSymbol() in ("N", "O", "S", "P"):
+                    atom.SetNumExplicitHs(atom.GetTotalNumHs() - atom.GetFormalCharge())
+                    atom.SetFormalCharge(0)
+                    atom.SetNoImplicit(True)
+            Chem.SanitizeMol(mol)
+        except Exception:
+            return smi
+        return Chem.MolToSmiles(mol)
 
 
 # ----------------------------------------------------------------- Regeln
@@ -363,10 +408,12 @@ def rule_pathway(edukt: str, reagenz: str) -> Tuple[Optional[object], Optional[P
 # ----------------------------------------------------------------- Gesamt
 
 def predict(edukt: str, reagenz: str, dark_mode: bool = True,
-            show_lone_pairs: bool = False, beam_width: int = 8) -> Dict:
-    edukt, reagenz = edukt.strip(), reagenz.strip()
+            show_lone_pairs: bool = False, beam_width: int = 8, zusatz: str = "") -> Dict:
+    """Mechanismus aus Edukt, Reagenz und optionalen Zusaetzen (Katalysator,
+    Hilfsbase, Wasser zur Aufarbeitung; mehrere durch '.' getrennt)."""
+    edukt, reagenz, zusatz = edukt.strip(), reagenz.strip(), (zusatz or "").strip()
     try:
-        start = MechState.from_smiles(edukt, reagenz)
+        start = MechState.from_smiles(edukt, reagenz, zusatz)
     except MoveError as exc:
         return {"status": "invalid_input", "error_message": str(exc)}
 
@@ -376,9 +423,9 @@ def predict(edukt: str, reagenz: str, dark_mode: bool = True,
     # Saeurekatalysierte Reaktionen brauchen eine Protonenquelle. Steht keine
     # in der Eingabe, wird -- wie in der Regel hinterlegt -- H3O+ ergaenzt.
     added_catalyst = None
-    if rule is not None and rule.proton_catalysis and "+" not in edukt + reagenz:
+    if rule is not None and rule.proton_catalysis and "+" not in edukt + reagenz + zusatz:
         added_catalyst = "[OH3+]"
-        start = MechState.from_smiles(edukt, reagenz, added_catalyst)
+        start = MechState.from_smiles(edukt, reagenz, zusatz, added_catalyst)
 
     paths: List[Pathway] = []
     classes: List[Tuple[str, float]] = []
@@ -436,8 +483,26 @@ def predict(edukt: str, reagenz: str, dark_mode: bool = True,
     if rule is not None:
         conditions = display_text(", ".join(part.strip()
                                             for part in rule.conditions.split(",")[:2]))
+    from mechai.oclab import lookup
+    practical = lookup(edukt, reagenz, zusatz)
+    if practical is not None:
+        conditions = practical.conditions
+    # Stereochemie: Regeln je Elementarschritt, Seitenwahl aus der 3D-Struktur
+    from mechai.stereo import apply_to, assign
+    outcomes = assign(best, split_steps(best))
+    last = len(best.states) - 1
+    stereo_products: Dict[str, float] = {}
+    for outcome in outcomes:
+        fin = apply_to(best.final, outcome, last)
+        smi = neutral_stereo_smiles(fin, main_fragment(fin, edukt_atoms))
+        stereo_products[smi] = stereo_products.get(smi, 0.0) + outcome.share
+    top = outcomes[0] if outcomes else None
+    if workup and top is not None:
+        fin = apply_to(best.final, top, last)
+        workup = neutral_stereo_smiles(fin, main_fragment(fin, edukt_atoms))
+    racemic = bool(outcomes) and all(o.racemic_choices > 0 for o in outcomes) and len(outcomes) > 1
     scheme_svg = build_scheme(best, edukt_atoms, dark_mode, show_lone_pairs,
-                              conditions=conditions, workup_product=workup)
+                              conditions=conditions, workup_product=workup, stereo=top)
     byproducts = sorted(canonical_smiles(final.subset_smiles(f)) or ""
                         for f in final.fragments() if f != frag)
 
@@ -464,11 +529,15 @@ def predict(edukt: str, reagenz: str, dark_mode: bool = True,
         "sequence_probability": math.exp(best.logp) if best.origin == "model" else 1.0,
         "steps": steps,
         "scheme_svg": scheme_svg,
+        "stereo_products": sorted(stereo_products.items(), key=lambda kv: -kv[1]),
+        "stereo_racemic": racemic,
+        "stereo_relative": bool(top and top.relative),
         "product_smiles": product,
         "product_raw_smiles": canonical_smiles(product_raw) or product_raw,
         "byproduct_smiles": [b for b in byproducts if b],
         "alternatives": alternatives,
         "rule_check": rule_check,
         "added_catalyst": added_catalyst,
+        "practical": (f"{practical.key} – {practical.title}" if practical else None),
         "arrow_count": len(best.moves),
     }
