@@ -14,7 +14,8 @@ import torch
 import torch.nn.functional as F
 
 from mechai.data_uspto import MechExample
-from mechai.features import Graph, trajectory
+from mechai.features import (PAIR_ATOM, PAIR_BOND, SINGLE_ATOM, Graph, source_atoms,
+                             trajectory)
 from mechai.model import MechanismNet, collate, global_source_index, segment_log_softmax
 
 
@@ -64,10 +65,12 @@ def load_examples(csv_path: str, cache: str, rules_per_rule: int = 400,
     if os.path.exists(cache):
         with open(cache, "rb") as handle:
             return pickle.load(handle)
-    from mechai import data_rules, data_uspto
+    from mechai import data_radicals, data_rules, data_uspto
     examples = data_uspto.load(csv_path, limit=limit)
     print("Synthetische Mechanismen aus den Regeln:")
     examples += data_rules.generate(per_rule=rules_per_rule)
+    print("Synthetische Radikalmechanismen:")
+    examples += data_radicals.generate()
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     with open(cache, "wb") as handle:
         pickle.dump(examples, handle)
@@ -93,8 +96,9 @@ def compute_loss(model: MechanismNet, samples: Sequence[Sample],
         pred = _segment_argmax(logits, batch["source_segment"], num_graphs)
         src_correct = (pred == gold)
 
-    # --- Ziel (Teacher Forcing mit der richtigen Quelle)
-    move_idx = [i for i, s in enumerate(samples) if s.tgt >= 0]
+    # --- Ziel polarer Pfeile (Teacher Forcing mit der richtigen Quelle)
+    move_idx = [i for i, s in enumerate(samples)
+                if s.tgt >= 0 and s.graph.source_kind(s.src) in (PAIR_ATOM, PAIR_BOND)]
     tgt_loss = torch.zeros((), device=dev)
     tgt_correct = torch.zeros(0, dtype=torch.bool, device=dev)
     if move_idx:
@@ -136,6 +140,30 @@ def compute_loss(model: MechanismNet, samples: Sequence[Sample],
             tpred = _segment_argmax(tlogits, batch["batch"], num_graphs)
             tgt_correct = tpred[torch.tensor(move_idx, device=dev)] == gold_t
 
+    # --- Ziel von Einzelelektron-Pfeilen (selten: je Graph einzeln)
+    single_idx = [i for i, s in enumerate(samples)
+                  if s.tgt >= 0 and s.graph.source_kind(s.src) == SINGLE_ATOM]
+    single_losses, single_correct = [], []
+    for i in single_idx:
+        s, g = samples[i], graphs[i]
+        no, eo = int(cpu_batch["node_offsets"][i]), int(cpu_batch["edge_offsets"][i])
+        origin, _ = source_atoms(g, s.src)
+        sl = model.single_target_logits(
+            h[no:no + g.n], e[eo:eo + g.e],
+            torch.from_numpy(g.edge_index.astype(np.int64)).to(dev), origin,
+            torch.from_numpy(s.dist.astype(np.int64)).to(dev),
+            torch.from_numpy(s.order.astype(np.int64)).to(dev))
+        sl = sl.masked_fill(~torch.from_numpy(s.tmask).to(dev), -1e9)
+        lp = torch.log_softmax(sl, -1)
+        single_losses.append(-lp[s.tgt])
+        single_correct.append(int(lp.argmax()) == s.tgt)
+    if single_losses:
+        n_pair = len(move_idx)
+        pair_sum = tgt_loss * n_pair
+        tgt_loss = (pair_sum + torch.stack(single_losses).sum()) / (n_pair + len(single_losses))
+    target_ok = {i: bool(c) for i, c in zip(move_idx, tgt_correct.tolist())}
+    target_ok.update(zip(single_idx, single_correct))
+
     # --- Klasse (nur Startzustaende)
     cls_idx = [i for i, s in enumerate(samples) if s.cls >= 0]
     cls_loss = torch.zeros((), device=dev)
@@ -145,13 +173,14 @@ def compute_loss(model: MechanismNet, samples: Sequence[Sample],
                                                             device=dev))
 
     loss = src_loss + tgt_loss + class_weight * cls_loss
-    move_mask = torch.tensor([s.tgt >= 0 for s in samples], device=dev)
     joint = src_correct.clone()
-    joint[move_mask] &= tgt_correct
+    for i, ok in target_ok.items():
+        if not ok:
+            joint[i] = False
     stats = {
         "loss": float(loss.detach()),
         "src_acc": float(src_correct.float().mean()),
-        "tgt_acc": float(tgt_correct.float().mean()) if len(tgt_correct) else 1.0,
+        "tgt_acc": (sum(target_ok.values()) / len(target_ok)) if target_ok else 1.0,
         "move_acc": float(joint.float().mean()),
         "n": len(samples),
     }
