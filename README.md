@@ -124,5 +124,6 @@ curl -L -o data/external/mech-USPTO-31k.csv https://ndownloader.figshare.com/fil
 
 - Auf der CPU dauert eine Epoche rund eine Stunde (8 Kerne). Mit GPU lohnen sich größere Batches und ein größeres Modell, z. B. `--device cuda --max-nodes 20000 --dim 160 --layers 6`. Für CUDA muss die passende PyTorch-Version installiert sein (siehe pytorch.org).
 - Die aufbereiteten Daten werden in `data/cache/examples.pkl` zwischengespeichert. Nach Änderungen an `mechai/data_*.py` diese Datei löschen.
+- Nach jeder Epoche zeigt das Log die Validierung, den OC-Praktikums-Benchmark (z. B. `P1✓ P2✓ … P9✗`) und die geschätzte Restzeit; `models/mechai.log.json` wird laufend fortgeschrieben. Der Benchmark kostet je Epoche etwa 30–60 s; bei langen Läufen `--oclab-every 5`. Er dient nur der Beobachtung — gespeichert wird nach der Validierung.
 - Das Modell wird immer auf der CPU gespeichert und läuft in der App ohne GPU.
 - `train_mechai.py --limit 2000 --epochs 1` trainiert ein kleines Modell für einen Schnelltest.
