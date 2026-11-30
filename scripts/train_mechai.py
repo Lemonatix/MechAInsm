@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Trainiert MechAI, das Pfeil-fuer-Pfeil-Mechanismusmodell.
+
+Daten:
+  - mech-USPTO-31k (Chen et al., Sci. Data 2024, CC BY 4.0) unter
+    data/external/mech-USPTO-31k.csv, Download:
+    https://figshare.com/articles/dataset/mech-USPTO-31k_reaction_dataset/24797220
+  - synthetische Mechanismen aus core/reactions.py
+
+Aufruf:
+  python scripts/train_mechai.py                       # GPU wird automatisch genutzt
+  python scripts/train_mechai.py --device cuda --max-nodes 20000 --dim 160 --layers 6
+  python scripts/train_mechai.py --limit 3000 --epochs 1      # Schnelltest
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import torch  # noqa: E402
+
+from mechai.model import MechanismNet, save  # noqa: E402
+from mechai.training import (batches, build_samples, compute_loss,  # noqa: E402
+                             load_examples, split_of)
+
+
+def evaluate(model, samples, max_nodes, rng):
+    model.eval()
+    totals = {"loss": 0.0, "src_acc": 0.0, "tgt_acc": 0.0, "move_acc": 0.0}
+    count = 0
+    with torch.no_grad():
+        for batch in batches(samples, max_nodes, False, rng):
+            _, stats = compute_loss(model, batch)
+            for key in totals:
+                totals[key] += stats[key] * stats["n"]
+            count += stats["n"]
+    model.train()
+    return {k: v / max(count, 1) for k, v in totals.items()}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--csv", default=str(ROOT / "data/external/mech-USPTO-31k.csv"))
+    parser.add_argument("--cache", default=str(ROOT / "data/cache/examples.pkl"))
+    parser.add_argument("--out", default=str(ROOT / "models/mechai.pt"))
+    parser.add_argument("--epochs", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--dim", type=int, default=128)
+    parser.add_argument("--layers", type=int, default=5)
+    parser.add_argument("--max-nodes", type=int, default=4000, help="Atome pro Batch")
+    parser.add_argument("--rules-weight", type=int, default=2,
+                        help="Wie oft die Regel-Mechanismen pro Epoche vorkommen")
+    parser.add_argument("--limit", type=int, default=None, help="nur N USPTO-Reaktionen")
+    parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:1 | mps")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+
+    torch.set_num_threads(args.threads)
+    if args.device == "auto":
+        args.device = ("cuda" if torch.cuda.is_available()
+                       else "mps" if torch.backends.mps.is_available() else "cpu")
+    print(f"Geraet: {args.device}")
+    torch.manual_seed(args.seed)
+    rng = random.Random(args.seed)
+
+    cache = args.cache if args.limit is None else args.cache.replace(".pkl", f"_{args.limit}.pkl")
+    examples = load_examples(args.csv, cache, limit=args.limit)
+    classes = sorted({ex.label for ex in examples})
+    class_index = {c: i for i, c in enumerate(classes)}
+
+    split = {"train": [], "val": [], "test": []}
+    for ex in examples:
+        split[split_of(ex)].append(ex)
+    train_ex = split["train"] + [ex for ex in split["train"] if ex.source == "rules"] * (args.rules_weight - 1)
+    print(f"Reaktionen: {len(split['train'])} Training, {len(split['val'])} Validierung, "
+          f"{len(split['test'])} Test, {len(classes)} Klassen")
+
+    t0 = time.time()
+    train = build_samples(train_ex, class_index)
+    val = build_samples(split["val"], class_index)
+    print(f"Zustaende: {len(train)} Training, {len(val)} Validierung "
+          f"({time.time() - t0:.0f} s Featurisierung)")
+
+    model = MechanismNet(dim=args.dim, layers=args.layers,
+                         num_classes=len(classes)).to(args.device)
+    params = sum(p.numel() for p in model.parameters())
+    print(f"Modell: {params / 1e6:.2f} M Parameter")
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    steps_per_epoch = sum(1 for _ in batches(train, args.max_nodes, False, rng))
+    total = steps_per_epoch * args.epochs
+    warmup = min(500, total // 20 + 1)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer, lambda s: min(1.0, (s + 1) / warmup) * 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
+
+    best = -1.0
+    log = []
+    step = 0
+    for epoch in range(1, args.epochs + 1):
+        t_epoch = time.time()
+        running = {"loss": 0.0, "move_acc": 0.0, "n": 0}
+        for batch in batches(train, args.max_nodes, True, rng):
+            loss, stats = compute_loss(model, batch)
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+            optimizer.step()
+            scheduler.step()
+            step += 1
+            running["loss"] += stats["loss"] * stats["n"]
+            running["move_acc"] += stats["move_acc"] * stats["n"]
+            running["n"] += stats["n"]
+            if step % 100 == 0:
+                n = running["n"]
+                rate = n / (time.time() - t_epoch)
+                print(f"  Epoche {epoch} Schritt {step}/{total}  loss {running['loss'] / n:.3f}  "
+                      f"Pfeil-Genauigkeit {running['move_acc'] / n:.3f}  ({rate:.0f} Zustaende/s)",
+                      flush=True)
+        metrics = evaluate(model, val, args.max_nodes, rng)
+        metrics["epoch"] = epoch
+        log.append(metrics)
+        print(f"Epoche {epoch}: Validierung loss {metrics['loss']:.3f}  Quelle {metrics['src_acc']:.3f}  "
+              f"Ziel {metrics['tgt_acc']:.3f}  Pfeil {metrics['move_acc']:.3f}  "
+              f"({time.time() - t_epoch:.0f} s)", flush=True)
+        if metrics["move_acc"] > best:
+            best = metrics["move_acc"]
+            save(model, args.out, classes, {"val": metrics, "args": vars(args)})
+            print(f"  gespeichert: {args.out}")
+
+    Path(args.out).with_suffix(".log.json").write_text(json.dumps(log, indent=2))
+
+
+if __name__ == "__main__":
+    main()
