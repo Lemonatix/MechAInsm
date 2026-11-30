@@ -4,8 +4,26 @@
     {
       "name": "mechainsm",
       "runtimeExecutable": "streamlit",
-      "runtimeArgs": ["run", "app.py", "--server.headless", "true", "--server.port", "8501"],
+      "runtimeArgs": [
+        "run",
+        "app.py",
+        "--server.headless",
+        "true",
+        "--server.port",
+        "8501"
+      ],
       "port": 8501
+    },
+    {
+      "name": "train-maxxing",
+      "runtimeExecutable": "php",
+      "runtimeArgs": [
+        "-S",
+        "127.0.0.1:8099",
+        "-t",
+        "/home/mmr/Programming & GitRepos/train-maxxing/public"
+      ],
+      "port": 8099
     }
   ]
 }
