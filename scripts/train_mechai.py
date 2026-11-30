@@ -62,6 +62,8 @@ def main():
                         help="Wie oft die Regel-Mechanismen pro Epoche vorkommen")
     parser.add_argument("--radicals-weight", type=int, default=6,
                         help="Wie oft die (wenigen) Radikal-Mechanismen pro Epoche vorkommen")
+    parser.add_argument("--oclab-weight", type=int, default=15,
+                        help="Wie oft die OC-Praktikums-Varianten pro Epoche vorkommen")
     parser.add_argument("--limit", type=int, default=None, help="nur N USPTO-Reaktionen")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:1 | mps")
@@ -86,7 +88,8 @@ def main():
         split[split_of(ex)].append(ex)
     train_ex = (split["train"]
                 + [ex for ex in split["train"] if ex.source == "rules"] * (args.rules_weight - 1)
-                + [ex for ex in split["train"] if ex.source == "radicals"] * (args.radicals_weight - 1))
+                + [ex for ex in split["train"] if ex.source == "radicals"] * (args.radicals_weight - 1)
+                + [ex for ex in split["train"] if ex.source == "oclab"] * (args.oclab_weight - 1))
     print(f"Reaktionen: {len(split['train'])} Training, {len(split['val'])} Validierung, "
           f"{len(split['test'])} Test, {len(classes)} Klassen")
 
