@@ -30,9 +30,7 @@ sys.path.insert(0, str(ROOT))
 import torch  # noqa: E402
 
 from mechai.model import MechanismNet, save  # noqa: E402
-from mechai.training import (batches, build_samples, compute_loss,  # noqa: E402
-                             load_examples, split_of)
-
+from mechai.training import (batches, build_samples, compute_loss, load_examples, split_of) # noqa: E402
 
 def evaluate(model, samples, max_nodes, rng):
     model.eval()
@@ -47,7 +45,6 @@ def evaluate(model, samples, max_nodes, rng):
     model.train()
     return {k: v / max(count, 1) for k, v in totals.items()}
 
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", default=str(ROOT / "data/external/mech-USPTO-31k.csv"))
@@ -58,12 +55,9 @@ def main():
     parser.add_argument("--dim", type=int, default=128)
     parser.add_argument("--layers", type=int, default=5)
     parser.add_argument("--max-nodes", type=int, default=4000, help="Atome pro Batch")
-    parser.add_argument("--rules-weight", type=int, default=2,
-                        help="Wie oft die Regel-Mechanismen pro Epoche vorkommen")
-    parser.add_argument("--radicals-weight", type=int, default=6,
-                        help="Wie oft die (wenigen) Radikal-Mechanismen pro Epoche vorkommen")
-    parser.add_argument("--oclab-weight", type=int, default=15,
-                        help="Wie oft die OC-Praktikums-Varianten pro Epoche vorkommen")
+    parser.add_argument("--rules-weight", type=int, default=2, help="Wie oft die Regel-Mechanismen pro Epoche vorkommen")
+    parser.add_argument("--radicals-weight", type=int, default=6, help="Wie oft die (wenigen) Radikal-Mechanismen pro Epoche vorkommen")
+    parser.add_argument("--oclab-weight", type=int, default=15, help="Wie oft die OC-Praktikums-Varianten pro Epoche vorkommen")
     parser.add_argument("--limit", type=int, default=None, help="nur N USPTO-Reaktionen")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:1 | mps")
@@ -90,17 +84,14 @@ def main():
                 + [ex for ex in split["train"] if ex.source == "rules"] * (args.rules_weight - 1)
                 + [ex for ex in split["train"] if ex.source == "radicals"] * (args.radicals_weight - 1)
                 + [ex for ex in split["train"] if ex.source == "oclab"] * (args.oclab_weight - 1))
-    print(f"Reaktionen: {len(split['train'])} Training, {len(split['val'])} Validierung, "
-          f"{len(split['test'])} Test, {len(classes)} Klassen")
+    print(f"Reaktionen: {len(split['train'])} Training, {len(split['val'])} Validierung, "f"{len(split['test'])} Test, {len(classes)} Klassen")
 
     t0 = time.time()
     train = build_samples(train_ex, class_index)
     val = build_samples(split["val"], class_index)
-    print(f"Zustaende: {len(train)} Training, {len(val)} Validierung "
-          f"({time.time() - t0:.0f} s Featurisierung)")
+    print(f"Zustaende: {len(train)} Training, {len(val)} Validierung "f"({time.time() - t0:.0f} s Featurisierung)")
 
-    model = MechanismNet(dim=args.dim, layers=args.layers,
-                         num_classes=len(classes)).to(args.device)
+    model = MechanismNet(dim=args.dim, layers=args.layers, num_classes=len(classes)).to(args.device)
     params = sum(p.numel() for p in model.parameters())
     print(f"Modell: {params / 1e6:.2f} M Parameter")
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
@@ -131,21 +122,18 @@ def main():
                 n = running["n"]
                 rate = n / (time.time() - t_epoch)
                 print(f"  Epoche {epoch} Schritt {step}/{total}  loss {running['loss'] / n:.3f}  "
-                      f"Pfeil-Genauigkeit {running['move_acc'] / n:.3f}  ({rate:.0f} Zustaende/s)",
-                      flush=True)
+                      f"Pfeil-Genauigkeit {running['move_acc'] / n:.3f}  ({rate:.0f} Zustaende/s)", flush=True)
         metrics = evaluate(model, val, args.max_nodes, rng)
         metrics["epoch"] = epoch
         log.append(metrics)
         print(f"Epoche {epoch}: Validierung loss {metrics['loss']:.3f}  Quelle {metrics['src_acc']:.3f}  "
-              f"Ziel {metrics['tgt_acc']:.3f}  Pfeil {metrics['move_acc']:.3f}  "
-              f"({time.time() - t_epoch:.0f} s)", flush=True)
+              f"Ziel {metrics['tgt_acc']:.3f}  Pfeil {metrics['move_acc']:.3f}  "f"({time.time() - t_epoch:.0f} s)", flush=True)
         if metrics["move_acc"] > best:
             best = metrics["move_acc"]
             save(model, args.out, classes, {"val": metrics, "args": vars(args)})
             print(f"  gespeichert: {args.out}")
 
     Path(args.out).with_suffix(".log.json").write_text(json.dumps(log, indent=2))
-
 
 if __name__ == "__main__":
     main()
