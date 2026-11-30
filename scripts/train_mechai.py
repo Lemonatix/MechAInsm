@@ -30,6 +30,8 @@ sys.path.insert(0, str(ROOT))
 import torch  # noqa: E402
 
 from mechai.model import MechanismNet, save  # noqa: E402
+from mechai.oclab import benchmark, summary  # noqa: E402
+from mechai.predictor import MechAI  # noqa: E402
 from mechai.training import (batches, build_samples, compute_loss, load_examples, split_of) # noqa: E402
 
 def evaluate(model, samples, max_nodes, rng):
@@ -44,6 +46,13 @@ def evaluate(model, samples, max_nodes, rng):
             count += stats["n"]
     model.train()
     return {k: v / max(count, 1) for k, v in totals.items()}
+
+def duration(seconds: float) -> str:
+    seconds = int(max(seconds, 0))
+    h, rest = divmod(seconds, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min {s:02d} s"
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -62,6 +71,9 @@ def main():
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:1 | mps")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--oclab-every", type=int, default=1,
+                        help="OC-Praktikums-Benchmark alle N Epochen (0 = aus). Nur Anzeige: "
+                             "die Originale sind Testdaten und beeinflussen das Speichern nicht.")
     args = parser.parse_args()
 
     torch.set_num_threads(args.threads)
@@ -104,6 +116,7 @@ def main():
     best = -1.0
     log = []
     step = 0
+    t_start = time.time()
     for epoch in range(1, args.epochs + 1):
         t_epoch = time.time()
         running = {"loss": 0.0, "move_acc": 0.0, "n": 0}
@@ -121,19 +134,39 @@ def main():
             if step % 100 == 0:
                 n = running["n"]
                 rate = n / (time.time() - t_epoch)
+                # Restzeit aus dem bisherigen Tempo (inkl. Validierung/Benchmark frueherer Epochen)
+                per_step = (time.time() - t_start) / step
                 print(f"  Epoche {epoch} Schritt {step}/{total}  loss {running['loss'] / n:.3f}  "
-                      f"Pfeil-Genauigkeit {running['move_acc'] / n:.3f}  ({rate:.0f} Zustaende/s)", flush=True)
+                      f"Pfeil-Genauigkeit {running['move_acc'] / n:.3f}  ({rate:.0f} Zustaende/s, "
+                      f"Rest ca. {duration(per_step * (total - step))})", flush=True)
         metrics = evaluate(model, val, args.max_nodes, rng)
         metrics["epoch"] = epoch
         log.append(metrics)
         print(f"Epoche {epoch}: Validierung loss {metrics['loss']:.3f}  Quelle {metrics['src_acc']:.3f}  "
               f"Ziel {metrics['tgt_acc']:.3f}  Pfeil {metrics['move_acc']:.3f}  "f"({time.time() - t_epoch:.0f} s)", flush=True)
+        if args.oclab_every and epoch % args.oclab_every == 0:
+            t_bench = time.time()
+            results = benchmark(MechAI.from_model(model, classes))
+            total_bench = summary(results)
+            metrics["oclab"] = {r["key"]: {"top1": r["top1"], "inter": round(r["inter"], 3)}
+                                for r in results}
+            metrics["oclab_top1"] = total_bench["top1"]
+            print(f"  OC-Praktikum: Produkt {total_bench['top1']}/{total_bench['n']}, "
+                  f"Top-3 {total_bench['top3']}/{total_bench['n']}, Zwischenstufen "
+                  f"{total_bench['inter']:.0%}  [" + " ".join(
+                      f"{r['key']}{'✓' if r['top1'] else '✗'}" for r in results)
+                  + f"]  ({time.time() - t_bench:.0f} s)", flush=True)
+        elapsed = time.time() - t_start
+        print(f"  bisher {duration(elapsed)}, Rest ca. "
+              f"{duration(elapsed / epoch * (args.epochs - epoch))}", flush=True)
         if metrics["move_acc"] > best:
             best = metrics["move_acc"]
             save(model, args.out, classes, {"val": metrics, "args": vars(args)})
             print(f"  gespeichert: {args.out}")
+        # Nach jeder Epoche, damit ein abgebrochener Lauf seine Werte behaelt
+        Path(args.out).with_suffix(".log.json").write_text(json.dumps(log, indent=2))
 
-    Path(args.out).with_suffix(".log.json").write_text(json.dumps(log, indent=2))
+
 
 if __name__ == "__main__":
     main()
