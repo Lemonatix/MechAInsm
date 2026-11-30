@@ -1,10 +1,18 @@
+import html
+import re
+
 import streamlit as st
-from models.chem_ai import ChemAI
-from core.vector_renderer import VectorRenderer
+from rdkit import Chem, rdBase
+
+from mechai.predictor import MechAI
+from mechai import present
 from core.cdxml_parser import CDXMLParser
 from models.validator import ChemicalValidator
 from models.nmr_predictor import NMRPredictor
-from core.nmr_renderer import NMRRenderer
+try:
+    from core.nmr_renderer import NMRRenderer
+except ImportError:          # plotly fehlt: App laeuft, nur ohne NMR-Plots
+    NMRRenderer = None
 
 
 @st.cache_data(show_spinner="Berechne NMR-Spektren...")
@@ -13,13 +21,20 @@ def predict_nmr_cached(smiles: str) -> dict:
     Rerun erneut, also bei jedem Klick irgendwo in der App."""
     return NMRPredictor.predict_nmr(smiles)
 
+@st.cache_data(show_spinner=False)
+def predict_mechanism_cached(edukt: str, reagenz: str, dark_mode: bool,
+                             show_lone_pairs: bool) -> dict:
+    """Mechanismus-Vorhersage durch MechAI (Beam-Search ueber Elektronenpfeile)."""
+    return present.predict(edukt, reagenz, dark_mode=dark_mode,
+                           show_lone_pairs=show_lone_pairs)
+
+
 def is_valid_smiles(smiles: str) -> bool:
-    """
-    Basic syntactical check for user input validation (RDKit-free).
-    """
+    """SMILES ist nicht leer und von RDKit lesbar."""
     if not smiles or not isinstance(smiles, str) or smiles.strip() == "":
         return False
-    return True
+    with rdBase.BlockLogs():
+        return Chem.MolFromSmiles(smiles.strip()) is not None
 
 # Set page configuration
 st.set_page_config(
@@ -625,11 +640,18 @@ visual_style_input = st.sidebar.selectbox(
     help="Wählen Sie, ob die Moleküle im modernen Dunkelmodus oder im klassischen wissenschaftlichen Publikationsstil (Schwarz auf Weiß) dargestellt werden."
 )
 
+show_lone_pairs_input = st.sidebar.checkbox("Freie Elektronenpaare zeigen", value=False)
+
+if not MechAI.available():
+    st.sidebar.warning("Kein trainiertes Modell gefunden (models/mechai.pt). "
+                       "Trainieren mit: python scripts/train_mechai.py — "
+                       "bis dahin antwortet nur die Regelbibliothek.")
+
 st.sidebar.markdown("---")
 st.sidebar.markdown(clean_html("""
 <div style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;">
-    <p><strong>Lokale Engine:</strong> Mechanismus- und NMR-Vorhersage laufen vollständig auf Ihrem System — kein API-Schlüssel, kein Modell-Dienst.</p>
-    <p>Deckt keine Regel die Kombination ab, wird das gemeldet, statt eine Vorhersage zu raten.</p>
+    <p><strong>MechAI:</strong> Ein lokal trainiertes Graph-Netz sagt den Mechanismus Pfeil für Pfeil voraus (trainiert auf mech-USPTO-31k und der eigenen Regelbibliothek). Bindungen und Ladungen folgen exakt aus den Pfeilen.</p>
+    <p>Die Regelbibliothek prüft das Ergebnis und springt ein, wenn das Modell keinen valenzkorrekten Mechanismus findet.</p>
     <p style="color: #64748b;">Einzige Ausnahme: der Struktur-Editor im zweiten Tab lädt JSME von einem externen CDN.</p>
 </div>
 """), unsafe_allow_html=True)
@@ -775,58 +797,52 @@ if "last_inputs" not in st.session_state:
     st.session_state.last_inputs = (None, None)
 
 if submit_button:
-    with st.spinner("Berechne Reaktionsmechanismus..."):
-        dark_mode = (visual_style_input == "Dark-Mode (Modern)")
-        prediction_result = ChemAI.predict_mechanism(edukt_input, reagenz_input)
-        st.session_state.prediction_result = prediction_result
-        st.session_state.last_inputs = (edukt_input, reagenz_input)
+    with st.spinner("MechAI sucht den Mechanismus..."):
+        st.session_state.last_inputs = (edukt_input.strip(), reagenz_input.strip())
+        st.session_state.prediction_result = True
+
+def _inline_svg(svg: str) -> str:
+    if svg.startswith("<?xml"):
+        svg = svg[svg.find("?>") + 2:].strip()
+    return svg.replace('<svg ', '<svg style="width: 100%; height: 100%;" ', 1)
+
+def _molblock(smiles: str) -> str:
+    with rdBase.BlockLogs():
+        mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return ""
+    from rdkit.Chem import rdDepictor
+    rdDepictor.Compute2DCoords(mol)
+    return Chem.MolToMolBlock(mol)
 
 # Display prediction result if cached
 if st.session_state.prediction_result is not None:
-    prediction_result = st.session_state.prediction_result
     last_edukt, last_reagenz = st.session_state.last_inputs
-    
-    if prediction_result.get("status") == "no_match":
-        st.warning(prediction_result.get("error_message", "Keine passende Regel gefunden."))
+    dark_mode = (visual_style_input == "Dark-Mode (Modern)")
+    with st.spinner("MechAI sucht den Mechanismus..."):
+        prediction_result = predict_mechanism_cached(last_edukt, last_reagenz, dark_mode,
+                                                     show_lone_pairs_input)
+
+    if prediction_result.get("status") in ("no_match", "invalid_input"):
+        st.warning(prediction_result.get("error_message", "Kein Mechanismus gefunden."))
+        if prediction_result.get("classes"):
+            st.caption("Vermutete Reaktionsklasse: " + ", ".join(
+                f"{name} ({p * 100:.0f} %)" for name, p in prediction_result["classes"]))
     elif prediction_result.get("status") == "error":
         st.error(prediction_result.get("error_message", "Unbekannter Fehler."))
     elif prediction_result.get("status") == "success":
-        # Extract product details
-        pred = prediction_result.get("prediction", {})
-        product_smiles = pred.get("product_smiles", last_edukt)
-        confidence = pred.get("confidence_score", 0.0)
-        
-        # Generate ChemDraw-style SVGs
-        dark_mode = (visual_style_input == "Dark-Mode (Modern)")
-        
-        steps = pred.get("pathway", [])
-        if steps:
-            step1 = steps[0]
-            final_step = steps[-1]
-            
-            # Find main components for start and final states
-            edukt_cdxml = ChemicalValidator.get_main_component_data(step1["reactant_state"])
-            produkt_cdxml = ChemicalValidator.get_main_component_data(final_step["product_state"])
-            
-            edukt_svg = VectorRenderer.render_to_svg(edukt_cdxml, dark_mode=dark_mode)
-            produkt_svg = VectorRenderer.render_to_svg(produkt_cdxml, dark_mode=dark_mode)
-            
-            # Since reagent is represented as a string, render a basic label placeholder
-            reagenz_svg = f"""
-            <svg width="400" height="400" xmlns="http://www.w3.org/2000/svg" style="background: transparent;">
-                <text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" 
-                font-family="sans-serif" font-size="28" font-weight="bold" fill='{"#f8fafc" if dark_mode else "#0f172a"}'>{last_reagenz}</text>
-            </svg>
-            """
-        else:
-            edukt_svg, reagenz_svg, produkt_svg = "", "", ""
-            
-        # Result Section
+        product_smiles = prediction_result["product_smiles"]
+        confidence = prediction_result.get("confidence", 0.0)
+        steps = prediction_result.get("steps", [])
+
+        edukt_svg = present.render_smiles(last_edukt, dark_mode=dark_mode)
+        reagenz_svg = present.render_smiles(last_reagenz, dark_mode=dark_mode)
+        produkt_svg = present.render_smiles(product_smiles, dark_mode=dark_mode)
+
         with st.container():
             st.write("")
             st.markdown(clean_html('<div class="result-header" style="font-size: 1.6rem; font-weight: 600; color: #f8fafc; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.75rem; margin-bottom: 1.5rem; font-family: \'Outfit\', sans-serif;">Vorhergesagter Reaktionsmechanismus</div>'), unsafe_allow_html=True)
-            
-            # Dynamic CSS override for horizontal scroll container background based on theme
+
             wrapper_bg = "#030508" if dark_mode else "#ffffff"
             st.markdown(clean_html(f"""
             <style>
@@ -835,163 +851,104 @@ if st.session_state.prediction_result is not None:
                 }}
             </style>
             """), unsafe_allow_html=True)
-            
-            # Metadata Row
+
             model_info = prediction_result.get("model_metadata", {})
-            st.markdown(clean_html(f"""
-            <div>
-                <span class="badge">Modell: {model_info.get("name", "GNN-Transformer")} ({model_info.get("version", "1.0")})</span>
-                <span class="badge badge-confidence">Konfidenz: {confidence * 100:.1f}%</span>
-            </div><br>"""), unsafe_allow_html=True)
-            
-            # Side-by-side molecular columns
+            badges = [f'<span class="badge">Modell: {html.escape(model_info.get("name", "MechAI"))}</span>',
+                      f'<span class="badge badge-confidence">Konfidenz: {confidence * 100:.1f}%</span>',
+                      f'<span class="badge">{prediction_result.get("arrow_count", 0)} Elektronenpfeile in {len(steps)} Schritten</span>']
+            if prediction_result.get("classes"):
+                name, prob = prediction_result["classes"][0]
+                badges.append(f'<span class="badge">Klasse: {html.escape(name)} ({prob * 100:.0f}%)</span>')
+            st.markdown(clean_html("<div>" + " ".join(badges) + "</div><br>"), unsafe_allow_html=True)
+
+            rule_check = prediction_result.get("rule_check")
+            if prediction_result.get("origin") == "rules":
+                st.info("Das Modell fand keinen vollständigen Mechanismus; angezeigt wird der "
+                        "Mechanismus aus der Regelbibliothek.")
+            elif rule_check is not None:
+                if rule_check["agrees"]:
+                    st.success(f"Regelbibliothek bestätigt das Produkt ({rule_check['rule_name']}).")
+                elif rule_check["agrees"] is False:
+                    st.warning(f"Abweichung von der Regelbibliothek: Die Regel "
+                               f"„{rule_check['rule_name']}“ führt zu einem anderen Produkt.")
+            if prediction_result.get("added_catalyst"):
+                st.caption("Säurekatalysierte Reaktion: H₃O⁺ wurde als Protonenquelle ergänzt "
+                           f"({rule_check['conditions'] if rule_check else 'H⁺ kat.'}).")
+            if prediction_result.get("product_raw_smiles") and \
+                    present.neutral_smiles(prediction_result["product_raw_smiles"]) == product_smiles and \
+                    prediction_result["product_raw_smiles"] != product_smiles:
+                st.caption(f"Der Mechanismus endet beim geladenen Produkt "
+                           f"{prediction_result['product_raw_smiles']}; nach wässriger "
+                           f"Aufarbeitung liegt {product_smiles} vor.")
+
             m_col1, m_col2, m_col3 = st.columns(3)
-            
             with m_col1:
                 st.iframe(wrap_svg(edukt_svg, "Edukt (Ausgangsstoff)", last_edukt, "#00f0ff", dark_mode=dark_mode), height=540)
-                
             with m_col2:
                 st.iframe(wrap_svg(reagenz_svg, "Reagenz", last_reagenz, "#c084fc", dark_mode=dark_mode), height=540)
-                
             with m_col3:
                 st.iframe(wrap_svg(produkt_svg, "Erwartetes Produkt", product_smiles, "#10b981", dark_mode=dark_mode), height=540)
-                
-            # Create Tabs for different views: Pathway, Editor & Validation, and NMR Spectroscopy
+
             tab1, tab2, tab3 = st.tabs([
                 "📁 Reaktionsschritt-Kette (Horizontal)",
                 "✏️ Interaktiver Editor & ACS-Validierung",
                 "📊 NMR-Spektroskopie (Vorhersage)"
             ])
-            
+
             with tab1:
-                st.write("### Reaktionsschritt-Kette (Horizontaler Pfad mit Elektronenpfeilen)")
-                
+                st.write("### Reaktionsschritt-Kette (Elektronenpfeile vom Modell)")
+
                 if steps:
-                    html_parts = []
-                    html_parts.append('<div class="mechanism-scroll-container">')
-                    
-                    for idx, step in enumerate(steps):
-                        step_num = step.get("step", idx + 1)
-                        step_name = step.get("name", "Schritt")
-                        desc = step.get("description", "")
-                        
-                        # Render SVGs from CDXML data structures
-                        r_state = step.get("reactant_state", {})
-                        
-                        reactant_svg = VectorRenderer.render_to_svg(r_state, dark_mode=dark_mode)
-                        
-                        if reactant_svg.startswith("<?xml"):
-                            idx_header_end = reactant_svg.find("?>")
-                            if idx_header_end != -1:
-                                reactant_svg = reactant_svg[idx_header_end + 2:].strip()
-                                
-                        reactant_svg = reactant_svg.replace('<svg ', '<svg style="width: 100%; height: 100%;" ')
-                        
-                        # 1. State card for reactant with arrows
-                        html_parts.append(f"""
-                        <div class="mechanism-state-card">
-                            <div class="mechanism-state-header">
-                                <span class="mechanism-state-title">{step_name}</span>
-                                <span class="mechanism-state-badge">Schritt {step_num}</span>
-                            </div>
-                            <div class="mechanism-svg-wrapper">
-                                {reactant_svg}
-                            </div>
-                            <div class="mechanism-state-desc">
-                                {desc}
-                            </div>
-                        </div>
-                        """)
-                        
-                        # 2. Reaction progress arrow
-                        reagent = step.get("reagent", "")
-                        byproduct = step.get("byproduct", "")
-                        if byproduct:
-                            byproduct = f"- {byproduct}"
-                            
-                        # Replace plus signs and formatting to HTML
-                        reagent = reagent.replace("+", "<sup>+</sup>").replace("-", "<sup>-</sup>")
-                        byproduct = byproduct.replace("+", "<sup>+</sup>").replace("-", "<sup>-</sup>")
-                            
-                        html_parts.append(f"""
-                        <div class="mechanism-arrow-card">
-                            <div class="mechanism-arrow-reagent">{reagent}</div>
-                            <svg class="mechanism-arrow-svg" viewBox="0 0 60 20">
-                                <defs>
-                                    <marker id="react-arrowhead" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-                                        <polygon points="0 0, 6 3, 0 6" fill="#f8fafc" />
-                                    </marker>
-                                </defs>
-                                <line x1="5" y1="10" x2="50" y2="10" stroke="#f8fafc" stroke-width="2" marker-end="url(#react-arrowhead)" />
-                            </svg>
-                            <div class="mechanism-arrow-byproduct">{byproduct}</div>
-                        </div>
-                        """)
-                        
-                    # 3. Final product state card
-                    final_step = steps[-1]
-                    p_state = final_step.get("product_state", {})
-                    intermediate_svg = VectorRenderer.render_to_svg(p_state, dark_mode=dark_mode)
-                        
-                    if intermediate_svg.startswith("<?xml"):
-                        idx_header_end = intermediate_svg.find("?>")
-                        if idx_header_end != -1:
-                            intermediate_svg = intermediate_svg[idx_header_end + 2:].strip()
-                    intermediate_svg = intermediate_svg.replace('<svg ', '<svg style="width: 100%; height: 100%;" ')
-                    
-                    html_parts.append(f"""
-                    <div class="mechanism-state-card">
-                        <div class="mechanism-state-header">
-                            <span class="mechanism-state-title">Endprodukt</span>
-                            <span class="mechanism-state-badge" style="background: rgba(16, 185, 129, 0.1); border-color: rgba(16, 185, 129, 0.2); color: #10b981;">Ergebnis</span>
-                        </div>
-                        <div class="mechanism-svg-wrapper">
-                            {intermediate_svg}
-                        </div>
-                        <div class="mechanism-state-desc">
-                            Erwartetes Endprodukt der Reaktionssequenz (SMILES: <code>{product_smiles}</code>).
-                        </div>
-                    </div>
-                    """)
-                    
-                    html_parts.append('</div>')
-                    st.markdown(clean_html("\n".join(html_parts)), unsafe_allow_html=True)
-                    
-                    # Provide download buttons for CDXML files
+                    scheme_bg = "#030508" if dark_mode else "#ffffff"
+                    raw_scheme = prediction_result["scheme_svg"]
+                    native = re.search(r'width="([\d.]+)"', raw_scheme)
+                    max_w = f"max-width: {float(native.group(1)):.0f}px; " if native else ""
+                    scheme = raw_scheme.replace(
+                        "<svg ", f'<svg style="width: 100%; height: auto; {max_w}display: block; margin: 0 auto;" ', 1)
+                    st.markdown(clean_html(
+                        f'<div style="background: {scheme_bg}; border-radius: 12px; '
+                        f'padding: 1.5rem; overflow-x: auto;">{scheme}</div>'),
+                        unsafe_allow_html=True)
+
+                    st.write("#### Elementarschritte")
+                    st.markdown("\n".join(
+                        f"{step['step']}. **{step['name']}** – {step['description']}"
+                        for step in steps))
+
+                    alternatives = prediction_result.get("alternatives", [])
+                    if len(alternatives) > 1:
+                        st.write("#### Alternative Pfade aus der Beam-Search")
+                        st.table([{"Produkt": a["product_smiles"],
+                                   "Anteil": f"{a['share'] * 100:.1f} %",
+                                   "Pfeile": a["arrows"]} for a in alternatives])
+
                     st.write("### 📥 Publikationsreife Downloads")
+                    final_molfile = _molblock(product_smiles)
                     down_col1, down_col2 = st.columns(2)
                     with down_col1:
-                        # Serialize final product to CDXML
-                        final_cdxml_xml = CDXMLParser.to_xml(final_step["product_state"])
                         st.download_button(
                             label="Download Endprodukt als ChemDraw (.cdxml)",
-                            data=final_cdxml_xml,
+                            data=CDXMLParser.to_xml(CDXMLParser.parse_molfile(final_molfile)),
                             file_name="product_chemdraw.cdxml",
                             mime="chemical/x-cdxml",
-                            help="Laden Sie das Endprodukt im nativem ChemDraw-Format herunter, um es direkt in der Desktop-App zu öffnen."
+                            help="Endprodukt im nativen ChemDraw-Format."
                         )
                     with down_col2:
-                        # Serialize final product to MOL V2000
-                        final_molfile = CDXMLParser.to_molfile(final_step["product_state"])
                         st.download_button(
                             label="Download Endprodukt als MOL-File (.mol)",
                             data=final_molfile,
                             file_name="product_mdl.mol",
                             mime="chemical/x-mdl-molfile",
-                            help="Laden Sie die Produkt-Struktur im Standard-MOL-Format herunter."
+                            help="Produkt-Struktur im Standard-MOL-Format."
                         )
                 else:
                     st.info("Kein Reaktionspfad verfügbar.")
-                    
+
             with tab2:
                 st.write("### ✏️ Interaktiver Molekül-Editor & ACS-Validierung")
                 
                 # Fetch default structure as Molfile
-                if steps:
-                    default_cdxml = final_step["product_state"]
-                    default_mol = CDXMLParser.to_molfile(default_cdxml)
-                else:
-                    default_mol = ""
+                default_mol = _molblock(product_smiles) if steps else ""
                     
                 # Embed JSME Editor using custom HTML component
                 jsme_html = f"""
@@ -1089,7 +1046,9 @@ if st.session_state.prediction_result is not None:
                             
             with tab3:
                 st.write("### NMR-Spektroskopie (Spektren-Vorhersage)")
-                if steps:
+                if NMRRenderer is None:
+                    st.info("Für die NMR-Plots wird plotly benötigt: pip install plotly")
+                elif steps:
                     nmr_data = predict_nmr_cached(product_smiles)
 
                     source = nmr_data.get("source")
