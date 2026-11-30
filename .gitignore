@@ -25,3 +25,7 @@ test_output.log
 
 # Claude Code local config
 .claude/
+
+# Trainingsdaten (Download) und Zwischenspeicher
+data/
+models/*.log.json
