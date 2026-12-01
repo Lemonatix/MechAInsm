@@ -1,0 +1,499 @@
+[
+ {
+  "tag": "epoche01",
+  "label": "Epoche 1/4 (Pfeil 0.955)",
+  "time": "23:11",
+  "results": [
+   {
+    "key": "P1",
+    "title": "P1: Friedel-Crafts-Acylierung",
+    "ok": true,
+    "got": "CC(=O)c1ccc(C)cc1C",
+    "arrows": 5,
+    "error": null
+   },
+   {
+    "key": "P4",
+    "title": "P4: Oximbildung",
+    "ok": true,
+    "got": "CC(=NO)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "P7",
+    "title": "P7: Oxidation von Anthracen mit CAN",
+    "ok": false,
+    "got": "OC1c2ccccc2[CH]1[Ce+3]",
+    "arrows": 17,
+    "error": null
+   },
+   {
+    "key": "P9",
+    "title": "P9: Haloform-Reaktion",
+    "ok": false,
+    "got": "CC(O)(O)c1ccc(Br)cc1",
+    "arrows": 8,
+    "error": null
+   },
+   {
+    "key": "P14",
+    "title": "P14: Fischer-Veresterung",
+    "ok": true,
+    "got": "CCOC(=O)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "V1",
+    "title": "V1: DCC_condensation (uspto, Validierung)",
+    "ok": true,
+    "got": "CC=CC1CN(C(=O)c2noc(-c3ccc(F)cc3)n2)C(CC(C)C)C(=O)N1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V2",
+    "title": "V2: nucleophilic_attack_to_(thio)carbonyl_or_sulfonyl (uspto, Validierung)",
+    "ok": true,
+    "got": "CC1(C)Cc2cc(NS(C)(=O)=O)c3c(c2C(c2ccccc2)=N1)CC(C)(C)O3",
+    "arrows": 2,
+    "error": null
+   },
+   {
+    "key": "V3",
+    "title": "V3: Cbz_deprotection (uspto, Validierung)",
+    "ok": true,
+    "got": "CCCCOC(OCCCC)C(CCCNC(=N)N)NC(=O)C(N)CC(C)C",
+    "arrows": 9,
+    "error": null
+   }
+  ]
+ },
+ {
+  "tag": "schritt001000",
+  "label": "Epoche 2, Schritt 1000/3496",
+  "time": "23:11",
+  "results": [
+   {
+    "key": "P1",
+    "title": "P1: Friedel-Crafts-Acylierung",
+    "ok": true,
+    "got": "CC(=O)c1ccc(C)cc1C",
+    "arrows": 5,
+    "error": null
+   },
+   {
+    "key": "P4",
+    "title": "P4: Oximbildung",
+    "ok": true,
+    "got": "CC(=NO)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "P7",
+    "title": "P7: Oxidation von Anthracen mit CAN",
+    "ok": false,
+    "got": "[O-][N+]([O-])(O)C1C=CC=C2C=c3ccccc3=C=C21",
+    "arrows": 4,
+    "error": null
+   },
+   {
+    "key": "P9",
+    "title": "P9: Haloform-Reaktion",
+    "ok": false,
+    "got": "C=C(O)c1ccc(Br)cc1",
+    "arrows": 3,
+    "error": null
+   },
+   {
+    "key": "P14",
+    "title": "P14: Fischer-Veresterung",
+    "ok": true,
+    "got": "CCOC(=O)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "V1",
+    "title": "V1: DCC_condensation (uspto, Validierung)",
+    "ok": true,
+    "got": "CC=CC1CN(C(=O)c2noc(-c3ccc(F)cc3)n2)C(CC(C)C)C(=O)N1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V2",
+    "title": "V2: nucleophilic_attack_to_(thio)carbonyl_or_sulfonyl (uspto, Validierung)",
+    "ok": true,
+    "got": "CC1(C)Cc2cc(NS(C)(=O)=O)c3c(c2C(c2ccccc2)=N1)CC(C)(C)O3",
+    "arrows": 2,
+    "error": null
+   },
+   {
+    "key": "V3",
+    "title": "V3: Cbz_deprotection (uspto, Validierung)",
+    "ok": true,
+    "got": "CCCCOC(OCCCC)C(CCCNC(=N)N)NC(=O)C(N)CC(C)C",
+    "arrows": 9,
+    "error": null
+   }
+  ]
+ },
+ {
+  "tag": "epoche02",
+  "label": "Epoche 2/4 (Pfeil 0.972)",
+  "time": "23:12",
+  "results": [
+   {
+    "key": "P1",
+    "title": "P1: Friedel-Crafts-Acylierung",
+    "ok": true,
+    "got": "CC(=O)c1ccc(C)cc1C",
+    "arrows": 5,
+    "error": null
+   },
+   {
+    "key": "P4",
+    "title": "P4: Oximbildung",
+    "ok": true,
+    "got": "CC(=NO)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "P7",
+    "title": "P7: Oxidation von Anthracen mit CAN",
+    "ok": false,
+    "got": "O=[N+]([O-])OC12C=CC=CC1=CC1=CC=CCC1=C2",
+    "arrows": 5,
+    "error": null
+   },
+   {
+    "key": "P9",
+    "title": "P9: Haloform-Reaktion",
+    "ok": false,
+    "got": "C=C(O)c1ccc(Br)cc1",
+    "arrows": 3,
+    "error": null
+   },
+   {
+    "key": "P14",
+    "title": "P14: Fischer-Veresterung",
+    "ok": true,
+    "got": "CCOC(=O)c1ccccc1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V1",
+    "title": "V1: DCC_condensation (uspto, Validierung)",
+    "ok": true,
+    "got": "CC=CC1CN(C(=O)c2noc(-c3ccc(F)cc3)n2)C(CC(C)C)C(=O)N1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V2",
+    "title": "V2: nucleophilic_attack_to_(thio)carbonyl_or_sulfonyl (uspto, Validierung)",
+    "ok": true,
+    "got": "CC1(C)Cc2cc(NS(C)(=O)=O)c3c(c2C(c2ccccc2)=N1)CC(C)(C)O3",
+    "arrows": 2,
+    "error": null
+   },
+   {
+    "key": "V3",
+    "title": "V3: Cbz_deprotection (uspto, Validierung)",
+    "ok": true,
+    "got": "CCCCOC(OCCCC)C(CCCNC(=N)N)NC(=O)C(N)CC(C)C",
+    "arrows": 9,
+    "error": null
+   }
+  ]
+ },
+ {
+  "tag": "schritt002000",
+  "label": "Epoche 3, Schritt 2000/3496",
+  "time": "23:13",
+  "results": [
+   {
+    "key": "P1",
+    "title": "P1: Friedel-Crafts-Acylierung",
+    "ok": true,
+    "got": "CC(=O)c1ccc(C)cc1C",
+    "arrows": 6,
+    "error": null
+   },
+   {
+    "key": "P4",
+    "title": "P4: Oximbildung",
+    "ok": true,
+    "got": "CC(=NO)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "P7",
+    "title": "P7: Oxidation von Anthracen mit CAN",
+    "ok": false,
+    "got": "O=[N+]([O-])OC1c2ccccc2Cc2ccccc21",
+    "arrows": 4,
+    "error": null
+   },
+   {
+    "key": "P9",
+    "title": "P9: Haloform-Reaktion",
+    "ok": false,
+    "got": "C=C(O)c1ccc(Br)cc1",
+    "arrows": 3,
+    "error": null
+   },
+   {
+    "key": "P14",
+    "title": "P14: Fischer-Veresterung",
+    "ok": true,
+    "got": "CCOC(=O)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "V1",
+    "title": "V1: DCC_condensation (uspto, Validierung)",
+    "ok": true,
+    "got": "CC=CC1CN(C(=O)c2noc(-c3ccc(F)cc3)n2)C(CC(C)C)C(=O)N1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V2",
+    "title": "V2: nucleophilic_attack_to_(thio)carbonyl_or_sulfonyl (uspto, Validierung)",
+    "ok": true,
+    "got": "CC1(C)Cc2cc(NS(C)(=O)=O)c3c(c2C(c2ccccc2)=N1)CC(C)(C)O3",
+    "arrows": 2,
+    "error": null
+   },
+   {
+    "key": "V3",
+    "title": "V3: Cbz_deprotection (uspto, Validierung)",
+    "ok": true,
+    "got": "CCCCOC(OCCCC)C(CCCNC(=N)N)NC(=O)C(N)CC(C)C",
+    "arrows": 9,
+    "error": null
+   }
+  ]
+ },
+ {
+  "tag": "epoche03",
+  "label": "Epoche 3/4 (Pfeil 0.971)",
+  "time": "23:14",
+  "results": [
+   {
+    "key": "P1",
+    "title": "P1: Friedel-Crafts-Acylierung",
+    "ok": true,
+    "got": "CC(=O)c1ccc(C)cc1C",
+    "arrows": 6,
+    "error": null
+   },
+   {
+    "key": "P4",
+    "title": "P4: Oximbildung",
+    "ok": true,
+    "got": "CC(=NO)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "P7",
+    "title": "P7: Oxidation von Anthracen mit CAN",
+    "ok": false,
+    "got": "O=C1c2ccccc2Cc2ccccc21",
+    "arrows": 6,
+    "error": null
+   },
+   {
+    "key": "P9",
+    "title": "P9: Haloform-Reaktion",
+    "ok": false,
+    "got": "C=C(O)c1ccc(Br)cc1",
+    "arrows": 3,
+    "error": null
+   },
+   {
+    "key": "P14",
+    "title": "P14: Fischer-Veresterung",
+    "ok": true,
+    "got": "CCOC(=O)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "V1",
+    "title": "V1: DCC_condensation (uspto, Validierung)",
+    "ok": true,
+    "got": "CC=CC1CN(C(=O)c2noc(-c3ccc(F)cc3)n2)C(CC(C)C)C(=O)N1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V2",
+    "title": "V2: nucleophilic_attack_to_(thio)carbonyl_or_sulfonyl (uspto, Validierung)",
+    "ok": true,
+    "got": "CC1(C)Cc2cc(NS(C)(=O)=O)c3c(c2C(c2ccccc2)=N1)CC(C)(C)O3",
+    "arrows": 2,
+    "error": null
+   },
+   {
+    "key": "V3",
+    "title": "V3: Cbz_deprotection (uspto, Validierung)",
+    "ok": true,
+    "got": "CCCCOC(OCCCC)C(CCCNC(=N)N)NC(=O)C(N)CC(C)C",
+    "arrows": 9,
+    "error": null
+   }
+  ]
+ },
+ {
+  "tag": "schritt003000",
+  "label": "Epoche 4, Schritt 3000/3496",
+  "time": "23:15",
+  "results": [
+   {
+    "key": "P1",
+    "title": "P1: Friedel-Crafts-Acylierung",
+    "ok": true,
+    "got": "CC(=O)c1ccc(C)cc1C",
+    "arrows": 6,
+    "error": null
+   },
+   {
+    "key": "P4",
+    "title": "P4: Oximbildung",
+    "ok": true,
+    "got": "CC(=NO)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "P7",
+    "title": "P7: Oxidation von Anthracen mit CAN",
+    "ok": false,
+    "got": "O=C1c2ccccc2C(O)c2ccccc21",
+    "arrows": 9,
+    "error": null
+   },
+   {
+    "key": "P9",
+    "title": "P9: Haloform-Reaktion",
+    "ok": false,
+    "got": "C=C(O)c1ccc(Br)cc1",
+    "arrows": 3,
+    "error": null
+   },
+   {
+    "key": "P14",
+    "title": "P14: Fischer-Veresterung",
+    "ok": true,
+    "got": "CCOC(=O)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "V1",
+    "title": "V1: DCC_condensation (uspto, Validierung)",
+    "ok": true,
+    "got": "CC=CC1CN(C(=O)c2noc(-c3ccc(F)cc3)n2)C(CC(C)C)C(=O)N1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V2",
+    "title": "V2: nucleophilic_attack_to_(thio)carbonyl_or_sulfonyl (uspto, Validierung)",
+    "ok": true,
+    "got": "CC1(C)Cc2cc(NS(C)(=O)=O)c3c(c2C(c2ccccc2)=N1)CC(C)(C)O3",
+    "arrows": 2,
+    "error": null
+   },
+   {
+    "key": "V3",
+    "title": "V3: Cbz_deprotection (uspto, Validierung)",
+    "ok": true,
+    "got": "CCCCOC(OCCCC)C(CCCNC(=N)N)NC(=O)C(N)CC(C)C",
+    "arrows": 9,
+    "error": null
+   }
+  ]
+ },
+ {
+  "tag": "epoche04",
+  "label": "Epoche 4/4 (Pfeil 0.975)",
+  "time": "23:16",
+  "results": [
+   {
+    "key": "P1",
+    "title": "P1: Friedel-Crafts-Acylierung",
+    "ok": true,
+    "got": "CC(=O)c1ccc(C)cc1C",
+    "arrows": 6,
+    "error": null
+   },
+   {
+    "key": "P4",
+    "title": "P4: Oximbildung",
+    "ok": true,
+    "got": "CC(=NO)c1ccccc1",
+    "arrows": 10,
+    "error": null
+   },
+   {
+    "key": "P7",
+    "title": "P7: Oxidation von Anthracen mit CAN",
+    "ok": false,
+    "got": "O=C1c2ccccc2C(O)c2ccccc21",
+    "arrows": 9,
+    "error": null
+   },
+   {
+    "key": "P9",
+    "title": "P9: Haloform-Reaktion",
+    "ok": false,
+    "got": "C=C(O)c1ccc(Br)cc1",
+    "arrows": 3,
+    "error": null
+   },
+   {
+    "key": "P14",
+    "title": "P14: Fischer-Veresterung",
+    "ok": true,
+    "got": "CCOC(=O)c1ccccc1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V1",
+    "title": "V1: DCC_condensation (uspto, Validierung)",
+    "ok": true,
+    "got": "CC=CC1CN(C(=O)c2noc(-c3ccc(F)cc3)n2)C(CC(C)C)C(=O)N1",
+    "arrows": 12,
+    "error": null
+   },
+   {
+    "key": "V2",
+    "title": "V2: nucleophilic_attack_to_(thio)carbonyl_or_sulfonyl (uspto, Validierung)",
+    "ok": true,
+    "got": "CC1(C)Cc2cc(NS(C)(=O)=O)c3c(c2C(c2ccccc2)=N1)CC(C)(C)O3",
+    "arrows": 2,
+    "error": null
+   },
+   {
+    "key": "V3",
+    "title": "V3: Cbz_deprotection (uspto, Validierung)",
+    "ok": true,
+    "got": "CCCCOC(OCCCC)C(CCCNC(=N)N)NC(=O)C(N)CC(C)C",
+    "arrows": 9,
+    "error": null
+   }
+  ]
+ }
+]

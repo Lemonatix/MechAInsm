@@ -1,0 +1,262 @@
+[
+  {
+    "loss": 92618.60088850971,
+    "src_acc": 0.968509771210668,
+    "tgt_acc": 0.9842637202439798,
+    "move_acc": 0.9553579760776953,
+    "epoch": 1,
+    "step": 874,
+    "oclab": {
+      "P1": {
+        "top1": true,
+        "inter": 0.8
+      },
+      "P2": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P3": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P4": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P5": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P6": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P7": {
+        "top1": false,
+        "inter": 0.0
+      },
+      "P8": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P9": {
+        "top1": false,
+        "inter": 0.0
+      },
+      "P10": {
+        "top1": false,
+        "inter": 0.333
+      },
+      "P12": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P13": {
+        "top1": false,
+        "inter": 0.0
+      },
+      "P14": {
+        "top1": true,
+        "inter": 0.833
+      }
+    },
+    "oclab_top1": 9,
+    "oclab_top3": 9,
+    "oclab_inter": 0.6897435897435897
+  },
+  {
+    "loss": 92618.48958204935,
+    "src_acc": 0.9804575322258856,
+    "tgt_acc": 0.9894856794584135,
+    "move_acc": 0.9715661780695303,
+    "epoch": 2,
+    "step": 1748,
+    "oclab": {
+      "P1": {
+        "top1": true,
+        "inter": 0.6
+      },
+      "P2": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P3": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P4": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P5": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P6": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P7": {
+        "top1": false,
+        "inter": 0.0
+      },
+      "P8": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P9": {
+        "top1": false,
+        "inter": 0.1
+      },
+      "P10": {
+        "top1": true,
+        "inter": 0.889
+      },
+      "P12": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P13": {
+        "top1": false,
+        "inter": 0.0
+      },
+      "P14": {
+        "top1": true,
+        "inter": 1.0
+      }
+    },
+    "oclab_top1": 10,
+    "oclab_top3": 10,
+    "oclab_inter": 0.7376068376068375
+  },
+  {
+    "loss": 92618.46145532888,
+    "src_acc": 0.9806427690809917,
+    "tgt_acc": 0.9891808588583149,
+    "move_acc": 0.9713809388240554,
+    "epoch": 3,
+    "step": 2622,
+    "oclab": {
+      "P1": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P2": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P3": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P4": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P5": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P6": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P7": {
+        "top1": false,
+        "inter": 0.455
+      },
+      "P8": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P9": {
+        "top1": false,
+        "inter": 0.1
+      },
+      "P10": {
+        "top1": false,
+        "inter": 0.333
+      },
+      "P12": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P13": {
+        "top1": false,
+        "inter": 0.0
+      },
+      "P14": {
+        "top1": true,
+        "inter": 0.833
+      }
+    },
+    "oclab_top1": 9,
+    "oclab_top3": 10,
+    "oclab_inter": 0.7477855477855477
+  },
+  {
+    "loss": 92618.45420887395,
+    "src_acc": 0.9827729951698294,
+    "tgt_acc": 0.9906592803895379,
+    "move_acc": 0.9748078176652192,
+    "epoch": 4,
+    "step": 3496,
+    "oclab": {
+      "P1": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P2": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P3": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P4": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P5": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P6": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P7": {
+        "top1": false,
+        "inter": 0.636
+      },
+      "P8": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P9": {
+        "top1": false,
+        "inter": 0.1
+      },
+      "P10": {
+        "top1": true,
+        "inter": 0.889
+      },
+      "P12": {
+        "top1": true,
+        "inter": 1.0
+      },
+      "P13": {
+        "top1": false,
+        "inter": 0.0
+      },
+      "P14": {
+        "top1": true,
+        "inter": 1.0
+      }
+    },
+    "oclab_top1": 10,
+    "oclab_top3": 10,
+    "oclab_inter": 0.8173271173271174
+  }
+]
